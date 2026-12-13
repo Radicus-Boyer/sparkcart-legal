@@ -7,90 +7,97 @@
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="robots" content="noindex, nofollow">
 <title>SparkCoin | SparkCart</title>
-<meta name="description" content="Earn SparkCoin by commenting on SparkCart videos. Spend it to get on the Community Board or request your own video.">
+<meta name="description" content="Earn SparkCoin by commenting on SparkCart videos and spend it on rewards.">
 <link rel="preload" href="fonts/unbounded-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css?v=20261112b">
-<link rel="stylesheet" href="sparkcoin.css?v=1">
+<link rel="stylesheet" href="sparkcoin.css?v=2">
 </head>
-<body>
+<body class="sc">
 <a class="skip" href="#main">Skip to content</a>
 <header class="site-header"><div class="wrap">
   <a class="brand" href="index.html" aria-label="SparkCart home"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2l3.4 9.2L28.6 14l-9.2 3.4L16 30l-3.4-12.6L3.4 14l9.2-2.8z" fill="#25d5f0" stroke="#12152b" stroke-width="2.2" stroke-linejoin="round"/></svg><span>SparkCart</span></a>
   <nav class="site-nav" aria-label="Main"><a href="index.html">Home</a><a href="games.html">Games</a><a href="sparkcoin.html" aria-current="page">SparkCoin</a><a href="tiktok.html">TikTok App Info</a></nav>
 </div></header>
+
+<div class="sc-bar"><div class="wrap">
+  <a class="sc-logo" href="#shop" aria-label="SparkCoin shop"><span class="coin-sm" aria-hidden="true"></span>SparkCoin</a>
+  <nav class="sc-tabs" aria-label="SparkCoin">
+    <a href="#shop" data-tab="shop">Shop</a>
+    <a href="#earn" data-tab="earn">Earn</a>
+    <a href="#board" data-tab="board">Board</a>
+    <a href="#chat" data-tab="chat">Chat</a>
+    <a href="#account" data-tab="account">Account</a>
+    <a href="#admin" data-tab="admin" id="tab-admin" hidden>Admin</a>
+  </nav>
+  <div class="sc-right">
+    <button class="info-btn" type="button" id="info-open" aria-haspopup="dialog" aria-controls="info" title="What is SparkCoin?">i</button>
+    <a class="bal" id="bal" href="#account"><span class="coin-sm" aria-hidden="true"></span><b id="bal-n">Sign in</b></a>
+  </div>
+</div></div>
+
 <main id="main">
 
-<section class="sc-hero"><div class="wrap">
-  <div class="coin" aria-hidden="true"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="54" fill="#ffd23f" stroke="#12152b" stroke-width="6"/><circle cx="60" cy="60" r="40" fill="none" stroke="#12152b" stroke-opacity=".25" stroke-width="4"/><path d="M60 26l7 20 20 7-20 7-7 20-7-20-20-7 20-7z" fill="#25d5f0" stroke="#12152b" stroke-width="4" stroke-linejoin="round"/></svg></div>
-  <div>
-    <h1>SparkCoin</h1>
-    <p class="lead">Comment on SparkCart videos, earn SparkCoin, and spend it here to get on the Community Board or request your own video.</p>
-    <p class="note">SparkCoin is points for this website only. It is not money, has no cash value, and can't be bought, sold or traded.</p>
-  </div>
+<section class="view" id="v-shop" aria-labelledby="h-shop"><div class="wrap">
+  <h1 id="h-shop">Rewards shop</h1>
+  <p class="muted lead-sm">Spend the SparkCoin you earn from commenting. Tap a reward to see how it works.</p>
+  <div class="shop-grid" id="shop-grid"></div>
 </div></section>
 
-<section class="band"><div class="wrap">
+<section class="view" id="v-item" aria-live="polite"><div class="wrap" id="item"></div></section>
+
+<section class="view" id="v-earn"><div class="wrap">
+  <h1>Earn SparkCoin</h1>
   <div class="sc-grid">
-    <div class="card" id="account" aria-live="polite">
-      <h2>Your account</h2>
-      <p class="muted" id="status">Loading…</p>
-    </div>
+    <div class="card" id="link-box"><h2>Link your YouTube</h2><p class="muted">Sign in first.</p></div>
     <div class="card">
-      <h2>How it works</h2>
-      <ol class="steps">
-        <li><b>Sign in with Google.</b> We only keep a private account number from Google. No name, email or photo.</li>
-        <li><b>Link your YouTube.</b> Get your code below and post it as a comment on any SparkCart video. You get <b class="r-link">1 SparkCoin</b> as a welcome bonus.</li>
-        <li><b>Comment to earn.</b> Each real comment (<span class="r-words">3</span>+ words) earns <b class="r-comment">0.25</b>, up to <span class="r-cap">3</span> comments a day. Copy-paste and spam don't count.</li>
-        <li><b>Spend it.</b> A Community Board post costs <b class="r-board">1</b>. A custom video request costs <b class="r-request">5</b>.</li>
-      </ol>
+      <h2>Ways to earn</h2>
+      <ul class="earn-list">
+        <li><b class="r-link">1</b><span>Welcome bonus when you link your YouTube channel (one time).</span></li>
+        <li><b class="r-comment">0.25</b><span>Each real comment on a SparkCart video (<span class="r-words">3</span>+ words), up to <span class="r-cap">3</span> a day. Copy-paste and spam don't count.</span></li>
+        <li><b>+</b><span>Bonuses for channel members and contest winners, given by SparkCart.</span></li>
+      </ul>
       <p class="muted small">Coins usually show up within 15 minutes of your comment.</p>
     </div>
   </div>
 </div></section>
 
-<section class="band" id="spend-band" hidden><div class="wrap">
-  <h2>Spend SparkCoin</h2>
-  <div class="sc-grid">
-    <form class="card" id="board-form">
-      <h3>Get on the Community Board <span class="price r-board-p">1 coin</span></h3>
-      <label for="board-text">Your message (up to 140 characters)</label>
-      <textarea id="board-text" maxlength="140" rows="3" required placeholder="GD forever! Jumper was my first Harder level."></textarea>
-      <p class="muted small">No links, @handles or personal info. We check every post before it goes up. If we say no, you get your coin back.</p>
-      <button class="btn spark" type="submit">Post to the board</button>
-      <p class="msg" role="status"></p>
+<section class="view" id="v-board"><div class="wrap sc-grid">
+  <div><h1>Community Board</h1><ul class="board" id="board"><li class="muted">Loading…</li></ul></div>
+  <div><h2 class="h1-like">Top commenters</h2><ol class="leader" id="leader"><li class="muted">Loading…</li></ol></div>
+</div></section>
+
+<section class="view" id="v-chat"><div class="wrap">
+  <h1>Chat</h1>
+  <p class="muted lead-sm" id="chat-cost">Your first message is free. After that, each message costs <b class="r-chat">3</b> SparkCoin.</p>
+  <div class="chat">
+    <ul class="chat-list" id="chat-list" aria-live="polite"><li class="muted">Sign in to see the chat.</li></ul>
+    <form class="chat-form" id="chat-form">
+      <label class="sr" for="chat-text">Message</label>
+      <input id="chat-text" type="text" maxlength="200" autocomplete="off" placeholder="Say something nice…" required>
+      <button class="btn spark" type="submit" id="chat-send">Send</button>
     </form>
-    <form class="card" id="request-form">
-      <h3>Request a custom video <span class="price r-request-p">5 coins</span></h3>
-      <label for="request-text">What should we make a video about? (up to 300 characters)</label>
-      <textarea id="request-text" maxlength="300" rows="3" required placeholder="The story behind the Geometry Dash level Bloodbath"></textarea>
-      <p class="muted small">Gaming topics only (Geometry Dash, Roblox, games and memes). If we can't make it, you get your coins back.</p>
-      <button class="btn spark" type="submit">Send request</button>
-      <p class="msg" role="status"></p>
-    </form>
+    <p class="msg" id="chat-msg" role="status"></p>
+    <p class="muted small">Be kind. No swearing, links or personal info (emails, phone numbers, addresses, ages, social handles). Messages that 3 people report are hidden until we check them.</p>
   </div>
 </div></section>
 
-<section class="band"><div class="wrap sc-grid">
-  <div>
-    <h2>Community Board</h2>
-    <ul class="board" id="board"><li class="muted">Loading…</li></ul>
-  </div>
-  <div>
-    <h2>Top commenters</h2>
-    <ol class="leader" id="leader"><li class="muted">Loading…</li></ol>
-  </div>
+<section class="view" id="v-account"><div class="wrap sc-grid">
+  <div class="card" id="account" aria-live="polite"><h1 class="h2-like">Your account</h1><p class="muted">Loading…</p></div>
+  <div class="card" id="mine"><h2>Your rewards</h2><p class="muted">Nothing yet.</p></div>
 </div></section>
 
-<section class="band" id="admin" hidden><div class="wrap">
-  <h2>Admin</h2>
+<section class="view" id="v-admin"><div class="wrap">
+  <h1>Admin</h1>
   <p class="muted" id="admin-stats"></p>
-  <p><button class="btn ghost" type="button" id="admin-scan">Scan comments now</button> <button class="btn ghost" type="button" id="admin-refresh">Refresh</button></p>
+  <p class="row-btns"><button class="btn ghost" type="button" id="admin-scan">Scan comments now</button> <button class="btn ghost" type="button" id="admin-refresh">Refresh</button></p>
   <div class="sc-grid">
-    <div><h3>Board posts</h3><ul class="queue" id="q-board"></ul></div>
-    <div><h3>Video requests</h3><ul class="queue" id="q-request"></ul></div>
+    <div><h2>Board posts</h2><ul class="queue" id="q-board"></ul></div>
+    <div><h2>Video requests</h2><ul class="queue" id="q-request"></ul></div>
   </div>
-  <h3>Give coins (memberships, prizes)</h3>
+  <h2>Chat moderation</h2>
+  <ul class="queue" id="q-chat"></ul>
+  <h2>Give coins (memberships, prizes, tests)</h2>
   <form id="grant-form" class="inline">
     <label>User # <input id="g-user" type="number" min="1" required></label>
     <label>Coins <input id="g-coins" type="number" step="0.25" min="-100" max="100" required></label>
@@ -105,20 +112,29 @@
   <p class="msg" id="admin-msg" role="status"></p>
 </div></section>
 
-<section class="band"><div class="wrap split">
-  <h2>Rules</h2>
-  <div>
-    <p>Be kind. No links, personal info, hate or spam. Posts that break the rules get removed and the account can be blocked.</p>
-    <p>You must be 13 or older to use SparkCoin. You can delete your account and everything we store about it at any time from this page. See the <a href="privacy.html#sparkcoin">Privacy Policy</a> and <a href="terms.html#sparkcoin">Terms</a>.</p>
-  </div>
-</div></section>
-
 </main>
+
+<div class="modal" id="info" role="dialog" aria-modal="true" aria-labelledby="info-h" hidden>
+  <div class="modal-box">
+    <button class="modal-x" type="button" id="info-close" aria-label="Close">&times;</button>
+    <span class="coin-lg" aria-hidden="true"></span>
+    <h2 id="info-h">What is SparkCoin?</h2>
+    <p class="note">SparkCoin is points for this website only. It is not money, has no cash value, and can't be bought, sold or traded.</p>
+    <ul class="info-list">
+      <li>You earn it by commenting on SparkCart videos, and spend it in the shop here.</li>
+      <li>We never ask you to pay for SparkCoin. Anyone offering to sell it is scamming you.</li>
+      <li>We check every reward before it goes live. If we say no, you get your coins back.</li>
+      <li>You must be 13 or older. You can delete your account and everything we store at any time from the Account tab.</li>
+    </ul>
+    <p class="small">More in the <a href="privacy.html">Privacy Policy</a> and <a href="terms.html">Terms</a>.</p>
+  </div>
+</div>
+
 <footer class="site-footer"><div class="wrap">
-  <ul class="links"><li><a href="privacy.html">Privacy Policy</a></li><li><a href="terms.html">Terms of Service</a></li><li><a href="tiktok.html#data-deletion">Data deletion</a></li><li><a href="tiktok.html#cookies">Cookies</a></li><li><a href="tiktok.html#refunds">Refunds</a></li><li><a href="tiktok.html#accessibility">Accessibility</a></li></ul>
+  <ul class="links"><li><a href="privacy.html">Privacy Policy</a></li><li><a href="terms.html">Terms of Service</a></li><li><a href="tiktok.html#data-deletion">Data deletion</a></li><li><a href="tiktok.html#cookies">Cookies</a></li><li><a href="tiktok.html#accessibility">Accessibility</a></li></ul>
   <p>SparkCart, Ontario, Canada. <a href="mailto:contact@sparkcart.fyi">contact@sparkcart.fyi</a></p>
-  <p>&copy; 2026 SparkCart. All rights reserved. SparkCart is not affiliated with or endorsed by TikTok, YouTube or Roblox.</p>
+  <p>&copy; 2026 SparkCart. SparkCart is not affiliated with or endorsed by TikTok, YouTube or Roblox.</p>
 </div></footer>
-<script src="sparkcoin.js?v=1" defer></script>
+<script src="sparkcoin.js?v=2" defer></script>
 </body>
 </html>
