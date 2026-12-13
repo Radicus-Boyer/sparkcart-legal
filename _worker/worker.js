@@ -1,0 +1,568 @@
+// SparkCoin API for sparkcart.fyi (Cloudflare Worker + D1).
+// Single file, no dependencies, so it can be pasted straight into the Cloudflare dashboard.
+//
+// Bindings / settings (Cloudflare dashboard → Worker → Settings):
+//   DB               D1 database binding (run schema.sql on it once)
+//   GOOGLE_CLIENT_ID  text: OAuth "Web application" client id from Google Cloud
+//   YT_API_KEY        SECRET: YouTube Data API v3 key (restricted to that API only)
+//   YT_CHANNEL_ID     text: UCOkSXnVJDc-URdE8vSELFOg
+//   ALLOWED_ORIGINS   text: https://sparkcart.fyi,https://www.sparkcart.fyi
+//   ADMIN_SUBS        text: Google account id(s) of the owner, comma separated (shown on the page after first sign-in)
+//   Cron trigger      */15 * * * *
+// Dev only (never set in production): GOOGLE_JWKS_URL, YT_API_BASE, DEV_INSECURE_COOKIE
+
+const Q = 4; // quarters per coin
+const RULES = {
+  commentReward: 1,        // 0.25 coin per good comment
+  dailyCommentCap: 3,      // max 3 rewarded comments per day (0.75 coin)
+  linkBonus: 4,            // 1 coin welcome bonus, once per YouTube channel, ever
+  boardCost: 4,            // 1 coin for a Community Board post
+  requestCost: 20,         // 5 coins for a custom video request
+  maxPendingBoard: 2,
+  maxPendingRequests: 1,
+  minWords: 3,
+  minChars: 10,
+  codeTtlMs: 48 * 3600e3,
+  sessionMs: 30 * 86400e3,
+  maxBody: 4096,
+};
+const COOKIE = '__Host-sc';
+const GOOGLE_ISS = ['accounts.google.com', 'https://accounts.google.com'];
+const enc = new TextEncoder();
+
+export default {
+  async fetch(req, env, ctx) {
+    try {
+      return await route(req, env, ctx);
+    } catch (e) {
+      if (e instanceof HttpError) return json(req, env, { error: e.message }, e.status);
+      console.log('error', e && e.stack || e);
+      return json(req, env, { error: 'Something went wrong' }, 500);
+    }
+  },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(Promise.all([scan(env), cleanup(env)]));
+  },
+};
+
+class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+const fail = (s, m) => { throw new HttpError(s, m); };
+
+// ---------------------------------------------------------------- routing
+
+async function route(req, env, ctx) {
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const m = req.method;
+
+  if (m === 'OPTIONS') return preflight(req, env);
+
+  if (m === 'POST') {
+    // CSRF protection: only our own site may call write endpoints, and only with our custom header
+    // (a custom header forces a CORS preflight, which other sites can't pass).
+    if (!originAllowed(req, env)) fail(403, 'Origin not allowed');
+    if (req.headers.get('X-SparkCart') !== '1') fail(403, 'Missing header');
+  }
+
+  const ip = req.headers.get('CF-Connecting-IP') || 'local';
+  await limit(env, 'all:' + ip, 120, 60);
+
+  if (m === 'GET' && path === '/health') return json(req, env, { ok: true });
+  if (m === 'GET' && path === '/leaderboard') return json(req, env, await leaderboard(env), 200, 30);
+  if (m === 'GET' && path === '/board') return json(req, env, await board(env), 200, 30);
+  if (m === 'GET' && path === '/rules') return json(req, env, publicRules(), 200, 300);
+
+  if (m === 'POST' && path === '/auth/google') {
+    await limit(env, 'login:' + ip, 10, 60);
+    return login(req, env);
+  }
+
+  const user = await sessionUser(req, env);
+  if (m === 'POST' && path === '/auth/logout') return logout(req, env, user);
+  if (!user) fail(401, 'Please sign in');
+  if (user.banned) fail(403, 'This account is blocked');
+
+  if (m === 'GET' && path === '/me') return json(req, env, await me(env, user));
+  if (m === 'POST' && path === '/link/code') { await limit(env, 'code:' + user.id, 5, 3600); return json(req, env, await newCode(env, user)); }
+  if (m === 'POST' && path === '/board') { await limit(env, 'spend:' + user.id, 30, 3600); return json(req, env, await spend(req, env, user, 'board')); }
+  if (m === 'POST' && path === '/request') { await limit(env, 'spend:' + user.id, 30, 3600); return json(req, env, await spend(req, env, user, 'request')); }
+  if (m === 'POST' && path === '/me/delete') return deleteMe(req, env, user);
+
+  if (path.startsWith('/admin/')) {
+    if (!isAdmin(env, user)) fail(403, 'Admins only');
+    if (m === 'GET' && path === '/admin/queue') return json(req, env, await adminQueue(env));
+    if (m === 'POST' && path === '/admin/decide') return json(req, env, await adminDecide(req, env, user));
+    if (m === 'POST' && path === '/admin/grant') return json(req, env, await adminGrant(req, env, user));
+    if (m === 'POST' && path === '/admin/ban') return json(req, env, await adminBan(req, env));
+    if (m === 'POST' && path === '/admin/scan') return json(req, env, await scan(env));
+    if (m === 'GET' && path === '/admin/users') return json(req, env, await adminUsers(env, url.searchParams.get('q') || ''));
+  }
+  fail(404, 'Not found');
+}
+
+// ---------------------------------------------------------------- http helpers
+
+function allowedOrigins(env) {
+  return (env.ALLOWED_ORIGINS || 'https://sparkcart.fyi').split(',').map(s => s.trim()).filter(Boolean);
+}
+function originAllowed(req, env) {
+  const o = req.headers.get('Origin');
+  return !!o && allowedOrigins(env).includes(o);
+}
+function baseHeaders(req, env, maxAge = 0) {
+  const h = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+    'Cache-Control': maxAge ? `public, max-age=${maxAge}` : 'no-store',
+    'Vary': 'Origin',
+  };
+  if (originAllowed(req, env)) {
+    h['Access-Control-Allow-Origin'] = req.headers.get('Origin');
+    h['Access-Control-Allow-Credentials'] = 'true';
+  }
+  if (!env.DEV_INSECURE_COOKIE) h['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+  return h;
+}
+function json(req, env, body, status = 200, maxAge = 0, extra = {}) {
+  return new Response(JSON.stringify(body), { status, headers: { ...baseHeaders(req, env, maxAge), ...extra } });
+}
+function preflight(req, env) {
+  if (!originAllowed(req, env)) return new Response(null, { status: 403 });
+  return new Response(null, { status: 204, headers: {
+    ...baseHeaders(req, env),
+    'Access-Control-Allow-Methods': 'GET, POST',
+    'Access-Control-Allow-Headers': 'Content-Type, X-SparkCart',
+    'Access-Control-Max-Age': '600',
+  } });
+}
+async function body(req) {
+  const len = Number(req.headers.get('Content-Length') || 0);
+  if (len > RULES.maxBody) fail(413, 'Too big');
+  const t = await req.text();
+  if (t.length > RULES.maxBody) fail(413, 'Too big');
+  try { const o = JSON.parse(t || '{}'); if (o && typeof o === 'object' && !Array.isArray(o)) return o; } catch {}
+  fail(400, 'Bad request');
+}
+function cookieHeader(env, value, maxAgeSec) {
+  const secure = env.DEV_INSECURE_COOKIE ? '' : '; Secure';
+  const name = env.DEV_INSECURE_COOKIE ? 'sc' : COOKIE;
+  return `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secure}`;
+}
+function readCookie(req, env) {
+  const name = env.DEV_INSECURE_COOKIE ? 'sc' : COOKIE;
+  const c = req.headers.get('Cookie') || '';
+  for (const part of c.split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) return v.join('=');
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- crypto helpers
+
+function b64urlToBytes(s) {
+  s = s.replace(/-/g, '+').replace(/_/g, '/');
+  while (s.length % 4) s += '=';
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+const b64urlJson = s => JSON.parse(new TextDecoder().decode(b64urlToBytes(s)));
+async function sha256(s) {
+  const d = await crypto.subtle.digest('SHA-256', enc.encode(s));
+  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function randomHex(n) {
+  const b = new Uint8Array(n); crypto.getRandomValues(b);
+  return [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+let jwksCache = { at: 0, keys: [] };
+async function googleKeys(env, force) {
+  if (!force && Date.now() - jwksCache.at < 3600e3 && jwksCache.keys.length) return jwksCache.keys;
+  const r = await fetch(env.GOOGLE_JWKS_URL || 'https://www.googleapis.com/oauth2/v3/certs');
+  if (!r.ok) fail(503, 'Google keys unavailable');
+  const j = await r.json();
+  jwksCache = { at: Date.now(), keys: j.keys || [] };
+  return jwksCache.keys;
+}
+
+// Verifies a Google Sign-In ID token completely on our server: signature, issuer, audience, expiry.
+async function verifyGoogleToken(env, token) {
+  if (typeof token !== 'string' || token.length > 4096) fail(400, 'Bad token');
+  const parts = token.split('.');
+  if (parts.length !== 3) fail(400, 'Bad token');
+  let header, claims;
+  try { header = b64urlJson(parts[0]); claims = b64urlJson(parts[1]); } catch { fail(400, 'Bad token'); }
+  if (header.alg !== 'RS256' || !header.kid) fail(401, 'Bad token');
+  let keys = await googleKeys(env);
+  let jwk = keys.find(k => k.kid === header.kid);
+  if (!jwk) { keys = await googleKeys(env, true); jwk = keys.find(k => k.kid === header.kid); }
+  if (!jwk) fail(401, 'Unknown key');
+  const key = await crypto.subtle.importKey('jwk', { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: 'RS256', ext: true },
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+  const ok = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64urlToBytes(parts[2]), enc.encode(parts[0] + '.' + parts[1]));
+  if (!ok) fail(401, 'Bad signature');
+  const now = Math.floor(Date.now() / 1000);
+  if (!GOOGLE_ISS.includes(claims.iss)) fail(401, 'Bad issuer');
+  if (!env.GOOGLE_CLIENT_ID || claims.aud !== env.GOOGLE_CLIENT_ID) fail(401, 'Bad audience');
+  if (typeof claims.exp !== 'number' || claims.exp < now - 60) fail(401, 'Expired, sign in again');
+  if (typeof claims.iat === 'number' && claims.iat > now + 300) fail(401, 'Bad token time');
+  if (typeof claims.sub !== 'string' || !/^\d{1,40}$/.test(claims.sub)) fail(401, 'Bad subject');
+  return claims;
+}
+
+// ---------------------------------------------------------------- rate limit
+
+async function limit(env, key, max, windowSec) {
+  const now = Math.floor(Date.now() / 1000);
+  const row = await env.DB.prepare(
+    `INSERT INTO rl (k, n, reset) VALUES (?1, 1, ?2)
+     ON CONFLICT(k) DO UPDATE SET
+       n = CASE WHEN rl.reset <= ?3 THEN 1 ELSE rl.n + 1 END,
+       reset = CASE WHEN rl.reset <= ?3 THEN ?2 ELSE rl.reset END
+     RETURNING n`).bind(key, now + windowSec, now).first();
+  if (row && row.n > max) fail(429, 'Slow down a bit and try again soon');
+}
+
+// ---------------------------------------------------------------- auth
+
+async function login(req, env) {
+  const b = await body(req);
+  const claims = await verifyGoogleToken(env, b.credential);
+  const now = Date.now();
+  await env.DB.prepare('INSERT OR IGNORE INTO users (google_sub, created_at) VALUES (?, ?)').bind(claims.sub, now).run();
+  const user = await env.DB.prepare('SELECT * FROM users WHERE google_sub = ?').bind(claims.sub).first();
+  if (user.banned) fail(403, 'This account is blocked');
+  const token = randomHex(32);
+  await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
+    .bind(await sha256(token), user.id, now + RULES.sessionMs).run();
+  return json(req, env, await me(env, user), 200, 0, { 'Set-Cookie': cookieHeader(env, token, RULES.sessionMs / 1000) });
+}
+
+async function sessionUser(req, env) {
+  const token = readCookie(req, env);
+  if (!token || !/^[0-9a-f]{64}$/.test(token)) return null;
+  return env.DB.prepare(
+    `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?`)
+    .bind(await sha256(token), Date.now()).first();
+}
+
+async function logout(req, env, user) {
+  const token = readCookie(req, env);
+  if (token && /^[0-9a-f]{64}$/.test(token)) await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(token)).run();
+  return json(req, env, { ok: true }, 200, 0, { 'Set-Cookie': cookieHeader(env, '', 0) });
+}
+
+function isAdmin(env, user) {
+  if (user.is_admin) return true;
+  return (env.ADMIN_SUBS || '').split(',').map(s => s.trim()).filter(Boolean).includes(user.google_sub);
+}
+
+// ---------------------------------------------------------------- reads
+
+const today = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
+const coins = q => q / Q;
+const nameOf = u => u.display_name || ('Player ' + String(u.id).padStart(4, '0'));
+
+function publicRules() {
+  return {
+    commentReward: coins(RULES.commentReward), dailyCommentCap: RULES.dailyCommentCap, linkBonus: coins(RULES.linkBonus),
+    boardCost: coins(RULES.boardCost), requestCost: coins(RULES.requestCost), minWords: RULES.minWords,
+  };
+}
+
+async function me(env, user) {
+  const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
+  const todayCount = (await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM ledger WHERE user_id = ? AND reason = 'comment' AND day = ?").bind(u.id, today()).first()).n;
+  const posts = (await env.DB.prepare('SELECT id, text, status, created_at FROM board_posts WHERE user_id = ? ORDER BY id DESC LIMIT 10').bind(u.id).all()).results;
+  const requests = (await env.DB.prepare('SELECT id, text, status, created_at FROM video_requests WHERE user_id = ? ORDER BY id DESC LIMIT 10').bind(u.id).all()).results;
+  const history = (await env.DB.prepare('SELECT delta, reason, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 15').bind(u.id).all()).results
+    .map(h => ({ ...h, delta: coins(h.delta) }));
+  const codeLive = u.link_code && u.code_expires > Date.now();
+  return {
+    name: nameOf(u), linked: !!u.yt_channel, balance: coins(u.balance), earned: coins(u.earned),
+    todayCount, dailyCap: RULES.dailyCommentCap,
+    code: !u.yt_channel && codeLive ? u.link_code : null, codeExpires: codeLive ? u.code_expires : null,
+    isAdmin: isAdmin(env, u), accountId: isAdmin(env, u) || !env.ADMIN_SUBS ? u.google_sub : undefined,
+    posts, requests, history, rules: publicRules(),
+  };
+}
+
+async function leaderboard(env) {
+  const r = await env.DB.prepare(
+    'SELECT id, display_name, earned FROM users WHERE yt_channel IS NOT NULL AND banned = 0 AND earned > 0 ORDER BY earned DESC, id ASC LIMIT 25').all();
+  return { top: r.results.map((u, i) => ({ rank: i + 1, name: nameOf(u), earned: coins(u.earned) })) };
+}
+
+async function board(env) {
+  const r = await env.DB.prepare(
+    `SELECT b.id, b.text, b.decided_at, u.display_name, u.id AS uid FROM board_posts b JOIN users u ON u.id = b.user_id
+     WHERE b.status = 'approved' AND u.banned = 0 ORDER BY b.decided_at DESC LIMIT 50`).all();
+  return { posts: r.results.map(p => ({ id: p.id, text: p.text, at: p.decided_at, name: nameOf({ id: p.uid, display_name: p.display_name }) })) };
+}
+
+// ---------------------------------------------------------------- linking
+
+const CODE_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+async function newCode(env, user) {
+  if (user.yt_channel) fail(400, 'Your YouTube channel is already linked');
+  for (let i = 0; i < 5; i++) {
+    const b = new Uint8Array(6); crypto.getRandomValues(b);
+    const code = 'SPARK-' + [...b].map(x => CODE_ABC[x % CODE_ABC.length]).join('');
+    const r = await env.DB.prepare('UPDATE users SET link_code = ?, code_expires = ? WHERE id = ? AND yt_channel IS NULL')
+      .bind(code, Date.now() + RULES.codeTtlMs, user.id).run().catch(() => null);
+    if (r && r.meta.changes === 1) return { code, codeExpires: Date.now() + RULES.codeTtlMs };
+  }
+  fail(500, 'Try again');
+}
+
+// ---------------------------------------------------------------- spending
+
+const LINKY = /(https?:|www\.|\b[a-z0-9-]+\.(com|net|org|gg|io|xyz|ru|ly|me|co|tv|app|link|fyi|site|shop|store)\b|discord|t\.me|@[a-z0-9_]{3,})/i;
+function cleanText(t, min, max) {
+  if (typeof t !== 'string') fail(400, 'Write something first');
+  t = t.normalize('NFKC').replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (t.length < min) fail(400, `Write at least ${min} characters`);
+  if (t.length > max) fail(400, `Keep it under ${max} characters`);
+  if (LINKY.test(t)) fail(400, 'No links, @handles or websites please');
+  return t;
+}
+
+async function spend(req, env, user, kind) {
+  const b = await body(req);
+  const isBoard = kind === 'board';
+  const text = cleanText(b.text, isBoard ? 3 : 10, isBoard ? 140 : 300);
+  const cost = isBoard ? RULES.boardCost : RULES.requestCost;
+  const table = isBoard ? 'board_posts' : 'video_requests';
+  if (!user.yt_channel) fail(400, 'Link your YouTube channel first');
+  const pending = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ? AND status = 'pending'`).bind(user.id).first()).n;
+  if (pending >= (isBoard ? RULES.maxPendingBoard : RULES.maxPendingRequests)) fail(400, 'You already have one waiting for approval');
+  const now = Date.now();
+  const ref = kind + ':' + user.id + ':' + now + ':' + randomHex(4);
+  // One transaction: take the coins only if the balance covers it, then record the item and the ledger line
+  // only if the coins were actually taken (changes() = 1). Two clicks at once can never overspend.
+  const res = await env.DB.batch([
+    env.DB.prepare('UPDATE users SET balance = balance - ?1 WHERE id = ?2 AND balance >= ?1 AND banned = 0').bind(cost, user.id),
+    env.DB.prepare(`INSERT INTO ${table} (user_id, text, cost, status, created_at) SELECT ?1, ?2, ?3, 'pending', ?4 WHERE changes() = 1`)
+      .bind(user.id, text, cost, now),
+    env.DB.prepare('INSERT INTO ledger (user_id, delta, reason, ref, day, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE changes() = 1')
+      .bind(user.id, -cost, kind, ref, today(now), now),
+  ]);
+  if (res[0].meta.changes !== 1) fail(402, `You need ${coins(cost)} SparkCoin for that`);
+  return { ok: true, message: isBoard ? 'Sent! It shows on the board once approved.' : 'Request sent! We will review it soon.', me: await me(env, user) };
+}
+
+async function deleteMe(req, env, user) {
+  const b = await body(req);
+  if (b.confirm !== 'DELETE') fail(400, 'Type DELETE to confirm');
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
+    env.DB.prepare('DELETE FROM board_posts WHERE user_id = ?').bind(user.id),
+    env.DB.prepare('DELETE FROM video_requests WHERE user_id = ?').bind(user.id),
+    // keep link-bonus lines (no personal data, only the channel id) so a deleted account can't farm the bonus again
+    env.DB.prepare("DELETE FROM ledger WHERE user_id = ? AND reason <> 'link'").bind(user.id),
+    env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
+  ]);
+  return json(req, env, { ok: true }, 200, 0, { 'Set-Cookie': cookieHeader(env, '', 0) });
+}
+
+// ---------------------------------------------------------------- admin
+
+async function adminQueue(env) {
+  const q = async table => (await env.DB.prepare(
+    `SELECT t.id, t.text, t.cost, t.status, t.created_at, u.id AS uid, u.display_name, u.balance
+     FROM ${table} t JOIN users u ON u.id = t.user_id WHERE t.status IN ('pending','approved') ORDER BY t.status DESC, t.id ASC LIMIT 100`).all()).results
+    .map(r => ({ id: r.id, text: r.text, cost: coins(r.cost), status: r.status, at: r.created_at, userId: r.uid, name: nameOf({ id: r.uid, display_name: r.display_name }) }));
+  const stats = await env.DB.prepare(
+    'SELECT COUNT(*) AS users, SUM(yt_channel IS NOT NULL) AS linked, SUM(balance) AS coins FROM users').first();
+  const lastScan = await env.DB.prepare("SELECT v FROM meta WHERE k = 'last_scan_report'").first();
+  return { board: await q('board_posts'), requests: await q('video_requests'),
+    stats: { users: stats.users, linked: stats.linked || 0, coinsOut: coins(stats.coins || 0) },
+    lastScan: lastScan ? JSON.parse(lastScan.v) : null };
+}
+
+async function adminDecide(req, env, admin) {
+  const b = await body(req);
+  const table = b.kind === 'board' ? 'board_posts' : b.kind === 'request' ? 'video_requests' : fail(400, 'Bad kind');
+  const id = Number(b.id);
+  if (!Number.isInteger(id) || id < 1) fail(400, 'Bad id');
+  const action = b.action;
+  const now = Date.now();
+  if (action === 'approve') {
+    const r = await env.DB.prepare(`UPDATE ${table} SET status = 'approved', decided_at = ? WHERE id = ? AND status = 'pending'`).bind(now, id).run();
+    if (r.meta.changes !== 1) fail(409, 'Already decided');
+  } else if (action === 'done' && b.kind === 'request') {
+    const r = await env.DB.prepare(`UPDATE video_requests SET status = 'done', decided_at = ? WHERE id = ? AND status = 'approved'`).bind(now, id).run();
+    if (r.meta.changes !== 1) fail(409, 'Not approved yet');
+  } else if (action === 'reject' || action === 'remove') {
+    // reject (pending) refunds the coins; remove (already approved board post) takes it down without a refund
+    const from = action === 'reject' ? 'pending' : 'approved';
+    const row = await env.DB.prepare(`SELECT user_id, cost FROM ${table} WHERE id = ? AND status = ?`).bind(id, from).first();
+    if (!row) fail(409, 'Already decided');
+    const stmts = [env.DB.prepare(`UPDATE ${table} SET status = 'rejected', decided_at = ?1 WHERE id = ?2 AND status = ?3`).bind(now, id, from)];
+    if (action === 'reject') {
+      stmts.push(
+        env.DB.prepare('INSERT INTO ledger (user_id, delta, reason, ref, day, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE changes() = 1')
+          .bind(row.user_id, row.cost, 'refund', b.kind + ':' + id, today(now), now),
+        env.DB.prepare('UPDATE users SET balance = balance + ?1 WHERE id = ?2 AND changes() = 1').bind(row.cost, row.user_id));
+    }
+    const res = await env.DB.batch(stmts);
+    if (res[0].meta.changes !== 1) fail(409, 'Already decided');
+  } else fail(400, 'Bad action');
+  return { ok: true, queue: await adminQueue(env) };
+}
+
+async function adminGrant(req, env, admin) {
+  const b = await body(req);
+  const userId = Number(b.userId);
+  const amount = Math.round(Number(b.coins) * Q);
+  if (!Number.isInteger(userId) || !Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 100 * Q) fail(400, 'Grant between -100 and 100 coins');
+  const note = String(b.note || 'grant').slice(0, 60).replace(/[^\w .:-]/g, '');
+  const now = Date.now();
+  const res = await env.DB.batch([
+    env.DB.prepare('UPDATE users SET balance = balance + ?1, earned = earned + MAX(?1, 0) WHERE id = ?2 AND balance + ?1 >= 0').bind(amount, userId),
+    env.DB.prepare('INSERT INTO ledger (user_id, delta, reason, ref, day, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE changes() = 1')
+      .bind(userId, amount, 'grant', `grant:${admin.id}:${now}:${note}`, today(now), now),
+  ]);
+  if (res[0].meta.changes !== 1) fail(400, 'User not found or balance would go below zero');
+  return { ok: true };
+}
+
+async function adminBan(req, env) {
+  const b = await body(req);
+  const userId = Number(b.userId);
+  if (!Number.isInteger(userId)) fail(400, 'Bad user');
+  await env.DB.batch([
+    env.DB.prepare('UPDATE users SET banned = ? WHERE id = ? AND is_admin = 0').bind(b.banned ? 1 : 0, userId),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND ?2 = 1').bind(userId, b.banned ? 1 : 0),
+  ]);
+  return { ok: true };
+}
+
+async function adminUsers(env, q) {
+  q = String(q).slice(0, 40);
+  const r = await env.DB.prepare(
+    `SELECT id, display_name, balance, earned, banned, yt_channel IS NOT NULL AS linked FROM users
+     WHERE (?1 = '' OR display_name LIKE '%' || ?1 || '%' OR CAST(id AS TEXT) = ?1) ORDER BY earned DESC LIMIT 50`).bind(q).all();
+  return { users: r.results.map(u => ({ id: u.id, name: nameOf(u), balance: coins(u.balance), earned: coins(u.earned), banned: !!u.banned, linked: !!u.linked })) };
+}
+
+// ---------------------------------------------------------------- YouTube comment scanner
+
+async function scan(env) {
+  if (!env.YT_API_KEY || !env.YT_CHANNEL_ID) return { skipped: 'YouTube not configured' };
+  const base = env.YT_API_BASE || 'https://www.googleapis.com/youtube/v3';
+  const now = Date.now();
+  const lastRow = await env.DB.prepare("SELECT v FROM meta WHERE k = 'last_scan_ts'").first();
+  const since = (lastRow ? Number(lastRow.v) : now - 2 * 3600e3) - 15 * 60e3; // 15 min overlap; dupes are ignored
+  const report = { at: now, seen: 0, linked: 0, credited: 0, skipped: 0, pages: 0 };
+  let pageToken = '', newest = lastRow ? Number(lastRow.v) : now - 2 * 3600e3, done = false;
+  const found = [];
+  while (!done && report.pages < 10) {
+    const u = new URL(base + '/commentThreads');
+    u.searchParams.set('part', 'snippet');
+    u.searchParams.set('allThreadsRelatedToChannelId', env.YT_CHANNEL_ID);
+    u.searchParams.set('maxResults', '100');
+    u.searchParams.set('order', 'time');
+    u.searchParams.set('textFormat', 'plainText');
+    u.searchParams.set('key', env.YT_API_KEY);
+    if (pageToken) u.searchParams.set('pageToken', pageToken);
+    const r = await fetch(u.toString());
+    if (!r.ok) { report.error = 'YouTube API ' + r.status; break; }
+    const j = await r.json();
+    report.pages++;
+    for (const item of j.items || []) {
+      const top = item.snippet && item.snippet.topLevelComment;
+      if (!top || !top.snippet) continue;
+      const s = top.snippet;
+      const published = Date.parse(s.publishedAt);
+      if (!(published > since)) { done = true; break; }
+      found.push({
+        id: String(top.id), channel: s.authorChannelId && s.authorChannelId.value, name: s.authorDisplayName,
+        text: String(s.textOriginal || s.textDisplay || ''), video: s.videoId || item.snippet.videoId, published,
+      });
+    }
+    pageToken = j.nextPageToken;
+    if (!pageToken) break;
+  }
+  // Oldest first, always. The first person to post a link code is its real owner, so a copycat who pastes
+  // someone else's code later can never steal the link, and comments made after linking get counted.
+  found.sort((a, b) => a.published - b.published || (a.id < b.id ? -1 : 1));
+  for (const c of found) {
+    newest = Math.max(newest, c.published);
+    report.seen++;
+    const result = await handleComment(env, c);
+    report[result] = (report[result] || 0) + 1;
+  }
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO meta (k, v) VALUES ('last_scan_ts', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(String(newest)),
+    env.DB.prepare("INSERT INTO meta (k, v) VALUES ('last_scan_report', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(JSON.stringify(report)),
+  ]);
+  return report;
+}
+
+function cleanName(n) {
+  n = String(n || '').normalize('NFKC').replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 40);
+  return n || null;
+}
+
+async function handleComment(env, c) {
+  if (!c.channel || !c.id || c.channel === env.YT_CHANNEL_ID) return 'skipped';
+  const norm = c.text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+  const hash = await sha256(norm);
+  const ins = await env.DB.prepare('INSERT OR IGNORE INTO comments_seen (id, channel, video, published, text_hash) VALUES (?, ?, ?, ?, ?)')
+    .bind(c.id, c.channel, c.video || null, c.published, hash).run();
+  if (ins.meta.changes !== 1) return 'skipped'; // already handled
+  const day = today(c.published);
+  const now = Date.now();
+
+  // 1) Link code comment: connects this YouTube channel to the site account that owns the code.
+  const code = (c.text.toUpperCase().match(/SPARK-[A-Z0-9]{6}/) || [])[0];
+  if (code) {
+    const owner = await env.DB.prepare('SELECT id FROM users WHERE link_code = ?1 AND code_expires > ?2 AND code_expires - ?3 <= ?2 + 120000 AND yt_channel IS NULL AND banned = 0')
+      .bind(code, c.published, RULES.codeTtlMs).first();
+    const taken = await env.DB.prepare('SELECT id FROM users WHERE yt_channel = ?').bind(c.channel).first();
+    if (!owner || taken) return 'skipped';
+    const res = await env.DB.batch([
+      env.DB.prepare('UPDATE users SET yt_channel = ?1, display_name = ?2, link_code = NULL, code_expires = NULL, linked_at = ?3 WHERE id = ?4 AND yt_channel IS NULL')
+        .bind(c.channel, cleanName(c.name), c.published, owner.id),
+      env.DB.prepare('INSERT OR IGNORE INTO ledger (user_id, delta, reason, ref, day, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE changes() = 1')
+        .bind(owner.id, RULES.linkBonus, 'link', c.channel, day, now),
+      env.DB.prepare('UPDATE users SET balance = balance + ?1, earned = earned + ?1 WHERE id = ?2 AND changes() = 1').bind(RULES.linkBonus, owner.id),
+    ]);
+    return res[0].meta.changes === 1 ? 'linked' : 'skipped';
+  }
+
+  // 2) Normal comment from a linked channel: 0.25 coin if it passes the anti-spam rules.
+  const user = await env.DB.prepare('SELECT id, linked_at, banned FROM users WHERE yt_channel = ?').bind(c.channel).first();
+  if (!user || user.banned || c.published < user.linked_at) return 'skipped';
+  if (cleanName(c.name)) await env.DB.prepare('UPDATE users SET display_name = ? WHERE id = ?').bind(cleanName(c.name), user.id).run();
+  const words = norm.split(' ').filter(w => /[\p{L}\p{N}]{2,}/u.test(w));
+  if (words.length < RULES.minWords || norm.replace(/[^\p{L}\p{N}]/gu, '').length < RULES.minChars) return 'skipped';
+  if (new Set(words).size < Math.min(3, words.length)) return 'skipped'; // "lol lol lol"
+  const dupe = await env.DB.prepare('SELECT 1 FROM comments_seen WHERE channel = ? AND text_hash = ? AND credited = 1 LIMIT 1').bind(c.channel, hash).first();
+  if (dupe) return 'skipped';
+  const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM ledger WHERE user_id = ? AND reason = 'comment' AND day = ?").bind(user.id, day).first()).n;
+  if (n >= RULES.dailyCommentCap) return 'skipped';
+  const res = await env.DB.batch([
+    env.DB.prepare('INSERT OR IGNORE INTO ledger (user_id, delta, reason, ref, day, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
+      .bind(user.id, RULES.commentReward, 'comment', c.id, day, now),
+    env.DB.prepare('UPDATE users SET balance = balance + ?1, earned = earned + ?1 WHERE id = ?2 AND changes() = 1').bind(RULES.commentReward, user.id),
+    env.DB.prepare('UPDATE comments_seen SET credited = 1 WHERE id = ?1 AND changes() = 1').bind(c.id),
+  ]);
+  return res[0].meta.changes === 1 ? 'credited' : 'skipped';
+}
+
+async function cleanup(env) {
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now),
+    env.DB.prepare('DELETE FROM rl WHERE reset < ?').bind(Math.floor(now / 1000) - 3600),
+    env.DB.prepare('DELETE FROM comments_seen WHERE published < ? AND credited = 0').bind(now - 30 * 86400e3),
+  ]);
+}
