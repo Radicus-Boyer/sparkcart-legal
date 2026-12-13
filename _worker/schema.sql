@@ -79,3 +79,22 @@ CREATE TABLE IF NOT EXISTS meta (
   k  TEXT PRIMARY KEY,
   v  TEXT
 );
+
+-- SparkCoin chat. First message is free, then each message costs coins. Text is filtered before saving.
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id     INTEGER NOT NULL,
+  text        TEXT NOT NULL,
+  paid        INTEGER NOT NULL DEFAULT 0,
+  hidden      INTEGER NOT NULL DEFAULT 0,   -- 1 = removed by admin or by reports
+  reports     INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_visible ON chat_messages(hidden, id);
+
+CREATE TABLE IF NOT EXISTS chat_reports (
+  message_id  INTEGER NOT NULL,
+  user_id     INTEGER NOT NULL,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (message_id, user_id)
+);

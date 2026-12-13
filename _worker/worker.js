@@ -16,8 +16,12 @@ const RULES = {
   commentReward: 1,        // 0.25 coin per good comment
   dailyCommentCap: 3,      // max 3 rewarded comments per day (0.75 coin)
   linkBonus: 4,            // 1 coin welcome bonus, once per YouTube channel, ever
-  boardCost: 4,            // 1 coin for a Community Board post
-  requestCost: 20,         // 5 coins for a custom video request
+  boardCost: 36,           // 9 coins for a Community Board post
+  requestCost: 80,         // 20 coins for a custom video request
+  chatCost: 12,            // 3 coins per chat message (the first one is free)
+  chatMax: 200,            // characters per chat message
+  chatEverySec: 20,        // one message per 20 seconds per user
+  chatHideAtReports: 3,    // auto-hide a message after 3 different users report it
   maxPendingBoard: 2,
   maxPendingRequests: 1,
   minWords: 3,
@@ -44,7 +48,10 @@ const SCHEMA = [
  "CREATE TABLE IF NOT EXISTS video_requests (\n  id          INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id     INTEGER NOT NULL,\n  text        TEXT NOT NULL,\n  cost        INTEGER NOT NULL,\n  status      TEXT NOT NULL DEFAULT 'pending', \n  created_at  INTEGER NOT NULL,\n  decided_at  INTEGER\n)",
  "CREATE INDEX IF NOT EXISTS req_status ON video_requests(status)",
  "CREATE TABLE IF NOT EXISTS rl (\n  k      TEXT PRIMARY KEY,\n  n      INTEGER NOT NULL,\n  reset  INTEGER NOT NULL\n)",
- "CREATE TABLE IF NOT EXISTS meta (\n  k  TEXT PRIMARY KEY,\n  v  TEXT\n)"
+ "CREATE TABLE IF NOT EXISTS meta (\n  k  TEXT PRIMARY KEY,\n  v  TEXT\n)",
+ "CREATE TABLE IF NOT EXISTS chat_messages (\n  id          INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id     INTEGER NOT NULL,\n  text        TEXT NOT NULL,\n  paid        INTEGER NOT NULL DEFAULT 0,\n  hidden      INTEGER NOT NULL DEFAULT 0,   \n  reports     INTEGER NOT NULL DEFAULT 0,\n  created_at  INTEGER NOT NULL\n)",
+ "CREATE INDEX IF NOT EXISTS chat_visible ON chat_messages(hidden, id)",
+ "CREATE TABLE IF NOT EXISTS chat_reports (\n  message_id  INTEGER NOT NULL,\n  user_id     INTEGER NOT NULL,\n  created_at  INTEGER NOT NULL,\n  PRIMARY KEY (message_id, user_id)\n)"
 ];
 let schemaReady = false;
 async function ensureSchema(env) {
@@ -61,7 +68,7 @@ const DEFAULTS = {
   YT_CHANNEL_ID: 'UCOkSXnVJDc-URdE8vSELFOg',
   ALLOWED_ORIGINS: 'https://sparkcart.fyi,https://www.sparkcart.fyi',
   PRIVATE_MODE: '1',
-  ADMIN_SUBS: '',
+  ADMIN_SUBS: '101499108652719750312',
 };
 const withDefaults = env => {
   const e = Object.create(env);
@@ -138,6 +145,9 @@ async function route(req, env, ctx) {
   if (m === 'POST' && path === '/board') { await limit(env, 'spend:' + user.id, 30, 3600); return json(req, env, await spend(req, env, user, 'board')); }
   if (m === 'POST' && path === '/request') { await limit(env, 'spend:' + user.id, 30, 3600); return json(req, env, await spend(req, env, user, 'request')); }
   if (m === 'POST' && path === '/me/delete') return deleteMe(req, env, user);
+  if (m === 'GET' && path === '/chat') return json(req, env, await chatList(env, user, Number(url.searchParams.get('after') || 0)));
+  if (m === 'POST' && path === '/chat') { await limit(env, 'chat:' + user.id, 1, RULES.chatEverySec); return json(req, env, await chatSend(req, env, user)); }
+  if (m === 'POST' && path === '/chat/report') { await limit(env, 'report:' + user.id, 20, 3600); return json(req, env, await chatReport(req, env, user)); }
 
   if (path.startsWith('/admin/')) {
     if (!isAdmin(env, user)) fail(403, 'Admins only');
@@ -146,6 +156,8 @@ async function route(req, env, ctx) {
     if (m === 'POST' && path === '/admin/grant') return json(req, env, await adminGrant(req, env, user));
     if (m === 'POST' && path === '/admin/ban') return json(req, env, await adminBan(req, env));
     if (m === 'POST' && path === '/admin/scan') return json(req, env, await scan(env));
+    if (m === 'GET' && path === '/admin/chat') return json(req, env, await adminChat(env));
+    if (m === 'POST' && path === '/admin/chat') return json(req, env, await adminChatSet(req, env));
     if (m === 'GET' && path === '/admin/users') return json(req, env, await adminUsers(env, url.searchParams.get('q') || ''));
   }
   fail(404, 'Not found');
@@ -325,6 +337,7 @@ function publicRules() {
   return {
     commentReward: coins(RULES.commentReward), dailyCommentCap: RULES.dailyCommentCap, linkBonus: coins(RULES.linkBonus),
     boardCost: coins(RULES.boardCost), requestCost: coins(RULES.requestCost), minWords: RULES.minWords,
+    chatCost: coins(RULES.chatCost), chatMax: RULES.chatMax, chatEverySec: RULES.chatEverySec,
   };
 }
 
@@ -337,7 +350,9 @@ async function me(env, user) {
   const history = (await env.DB.prepare('SELECT delta, reason, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 15').bind(u.id).all()).results
     .map(h => ({ ...h, delta: coins(h.delta) }));
   const codeLive = u.link_code && u.code_expires > Date.now();
+  const chatFreeUsed = !!(await env.DB.prepare("SELECT 1 FROM ledger WHERE reason = 'chatfree' AND ref = ?").bind('chatfree:' + u.id).first());
   return {
+    userId: u.id, chatFreeUsed,
     name: nameOf(u), linked: !!u.yt_channel, balance: coins(u.balance), earned: coins(u.earned),
     todayCount, dailyCap: RULES.dailyCommentCap,
     code: !u.yt_channel && codeLive ? u.link_code : null, codeExpires: codeLive ? u.code_expires : null,
@@ -392,7 +407,7 @@ async function spend(req, env, user, kind) {
   const text = cleanText(b.text, isBoard ? 3 : 10, isBoard ? 140 : 300);
   const cost = isBoard ? RULES.boardCost : RULES.requestCost;
   const table = isBoard ? 'board_posts' : 'video_requests';
-  if (!user.yt_channel) fail(400, 'Link your YouTube channel first');
+  if (!user.yt_channel && !isAdmin(env, user)) fail(400, 'Link your YouTube channel first');
   const pending = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ? AND status = 'pending'`).bind(user.id).first()).n;
   if (pending >= (isBoard ? RULES.maxPendingBoard : RULES.maxPendingRequests)) fail(400, 'You already have one waiting for approval');
   const now = Date.now();
@@ -417,11 +432,88 @@ async function deleteMe(req, env, user) {
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
     env.DB.prepare('DELETE FROM board_posts WHERE user_id = ?').bind(user.id),
     env.DB.prepare('DELETE FROM video_requests WHERE user_id = ?').bind(user.id),
+    env.DB.prepare('DELETE FROM chat_messages WHERE user_id = ?').bind(user.id),
+    env.DB.prepare('DELETE FROM chat_reports WHERE user_id = ?').bind(user.id),
     // keep link-bonus lines (no personal data, only the channel id) so a deleted account can't farm the bonus again
-    env.DB.prepare("DELETE FROM ledger WHERE user_id = ? AND reason <> 'link'").bind(user.id),
+    env.DB.prepare("DELETE FROM ledger WHERE user_id = ? AND reason NOT IN ('link')").bind(user.id),
     env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
   ]);
   return json(req, env, { ok: true }, 200, 0, { 'Set-Cookie': cookieHeader(env, '', 0) });
+}
+
+
+// ---------------------------------------------------------------- chat
+
+// Blocks swearing, slurs, sexual words, personal info (emails, phone numbers, addresses, ages) and links.
+const BAD_WORDS = /\b(f+[\W_]*[u*@#v]?[\W_]*c+[\W_]*k+\w*|fk+|fck\w*|sh+[\W_]*[i1!*]+[\W_]*t+\w*|b+[\W_]*[i1!*]+[\W_]*t+[\W_]*c+[\W_]*h+\w*|c+[\W_]*[u*]+[\W_]*n+[\W_]*t+\w*|d+[\W_]*[i1!*]+[\W_]*c+[\W_]*k+\w*|p+u+s+s+y+|a+s+s+h+o+l+e+\w*|bastard|wh+o+r+e+|slut\w*|n+[\W_]*[i1!*]+[\W_]*g+[\W_]*g+\w*|f+[\W_]*[a@4]+[\W_]*g+\w*|retard\w*|tranny|kys|kill\s*your\s*self|sex\w*|porn\w*|nude\w*|nudes|horny|rape\w*|naked)\b/i;
+const PERSONAL = /([\w.+-]+@[\w-]+\.\w+|\b(\+?\d[\s.-]?){9,}\b|\b\d{1,5}\s+\w+\s+(street|st|avenue|ave|road|rd|drive|dr|lane|ln|blvd|court|crt)\b|\b(i'?m|im|i am)\s*\d{1,2}\s*(yo|y\/o|years?|yrs?)\b|\bage\s*:?\s*\d{1,2}\b|\b(snap(chat)?|insta(gram)?|ig|discord|whatsapp|telegram|kik)\s*[:@]|\b(add|dm|text|call)\s+me\b|\bmy\s+(address|number|school)\b)/i;
+function chatFilter(t) {
+  const flat = t.normalize('NFKC').replace(/[0@]/g, 'o').replace(/[1!|]/g, 'i').replace(/3/g, 'e').replace(/[4]/g, 'a').replace(/[5$]/g, 's').replace(/[*_.\-]/g, '');
+  if (BAD_WORDS.test(t) || BAD_WORDS.test(flat)) fail(400, 'Keep it friendly. That message has a word we don\'t allow.');
+  if (PERSONAL.test(t)) fail(400, 'For your safety, no emails, phone numbers, addresses, ages or social media handles.');
+  if (/(.)\1{6,}/.test(t)) fail(400, 'Too many repeated letters');
+  const letters = t.replace(/[^\p{L}]/gu, '');
+  if (letters.length > 12 && letters === letters.toUpperCase()) fail(400, 'Please don\'t shout (all caps)');
+}
+
+async function chatList(env, user, after) {
+  const rows = (await env.DB.prepare(
+    `SELECT c.id, c.text, c.created_at, c.user_id, u.display_name FROM chat_messages c JOIN users u ON u.id = c.user_id
+     WHERE c.hidden = 0 AND u.banned = 0 AND c.id > ? ORDER BY c.id DESC LIMIT 60`).bind(Number.isFinite(after) ? after : 0).all()).results.reverse();
+  return { messages: rows.map(r => ({ id: r.id, text: r.text, at: r.created_at, name: nameOf({ id: r.user_id, display_name: r.display_name }), mine: r.user_id === user.id })) };
+}
+
+async function chatSend(req, env, user) {
+  const b = await body(req);
+  const text = cleanText(b.text, 1, RULES.chatMax);
+  chatFilter(text);
+  if (!user.yt_channel && !isAdmin(env, user)) fail(400, 'Link your YouTube channel first');
+  const now = Date.now();
+  // 1) Free first message: the ledger line 'chatfree:<user>' can only ever be inserted once.
+  const free = await env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO ledger (user_id, delta, reason, ref, day, created_at) VALUES (?1, 0, 'chatfree', ?2, ?3, ?4)")
+      .bind(user.id, 'chatfree:' + user.id, today(now), now),
+    env.DB.prepare('INSERT INTO chat_messages (user_id, text, paid, created_at) SELECT ?1, ?2, 0, ?3 WHERE changes() = 1').bind(user.id, text, now),
+  ]);
+  if (free[0].meta.changes === 1) return { ok: true, free: true, message: 'Sent! That was your free message. The next ones cost ' + coins(RULES.chatCost) + ' coins.', me: await me(env, user) };
+  // 2) Paid message: take the coins only if the balance covers it.
+  const ref = 'chat:' + user.id + ':' + now + ':' + randomHex(4);
+  const paid = await env.DB.batch([
+    env.DB.prepare('UPDATE users SET balance = balance - ?1 WHERE id = ?2 AND balance >= ?1 AND banned = 0').bind(RULES.chatCost, user.id),
+    env.DB.prepare('INSERT INTO chat_messages (user_id, text, paid, created_at) SELECT ?1, ?2, ?3, ?4 WHERE changes() = 1').bind(user.id, text, RULES.chatCost, now),
+    env.DB.prepare("INSERT INTO ledger (user_id, delta, reason, ref, day, created_at) SELECT ?1, ?2, 'chat', ?3, ?4, ?5 WHERE changes() = 1")
+      .bind(user.id, -RULES.chatCost, ref, today(now), now),
+  ]);
+  if (paid[0].meta.changes !== 1) fail(402, `A chat message costs ${coins(RULES.chatCost)} SparkCoin`);
+  return { ok: true, free: false, message: 'Sent!', me: await me(env, user) };
+}
+
+async function chatReport(req, env, user) {
+  const b = await body(req);
+  const id = Number(b.id);
+  if (!Number.isInteger(id) || id < 1) fail(400, 'Bad message');
+  const res = await env.DB.batch([
+    env.DB.prepare('INSERT OR IGNORE INTO chat_reports (message_id, user_id, created_at) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM chat_messages WHERE id = ?1 AND user_id <> ?2)')
+      .bind(id, user.id, Date.now()),
+    env.DB.prepare('UPDATE chat_messages SET reports = reports + 1, hidden = CASE WHEN reports + 1 >= ?2 THEN 2 ELSE hidden END WHERE id = ?1 AND changes() = 1')
+      .bind(id, RULES.chatHideAtReports),
+  ]);
+  return { ok: true, counted: res[0].meta.changes === 1 };
+}
+
+async function adminChat(env) {
+  const rows = (await env.DB.prepare(
+    `SELECT c.id, c.text, c.created_at, c.hidden, c.reports, c.user_id, u.display_name FROM chat_messages c JOIN users u ON u.id = c.user_id
+     ORDER BY (c.hidden = 2) DESC, c.reports DESC, c.id DESC LIMIT 80`).all()).results;
+  return { messages: rows.map(r => ({ id: r.id, text: r.text, at: r.created_at, hidden: r.hidden, reports: r.reports, userId: r.user_id, name: nameOf({ id: r.user_id, display_name: r.display_name }) })) };
+}
+
+async function adminChatSet(req, env) {
+  const b = await body(req);
+  const id = Number(b.id);
+  if (!Number.isInteger(id)) fail(400, 'Bad message');
+  await env.DB.prepare('UPDATE chat_messages SET hidden = ? WHERE id = ?').bind(b.hidden ? 1 : 0, id).run();
+  return adminChat(env);
 }
 
 // ---------------------------------------------------------------- admin
