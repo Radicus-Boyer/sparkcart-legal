@@ -41,7 +41,7 @@
   }
 
   let me = null;
-  let rules = { boardCost: 9, requestCost: 15, pinCost: 5, founderBonus: 10, founderMaxId: 100, chatCost: 3, linkBonus: 1, commentReward: 1, dailyCommentCap: 3, minWords: 3, minNote: 10, maxNote: 200, maxBoardPerWeek: 3 };
+  let rules = { boardCost: 9, requestCost: 15, pinCost: 2, founderBonus: 10, founderMaxId: 100, chatCost: 3, linkBonus: 1, commentReward: 1, dailyCommentCap: 3, minWords: 3, minNote: 10, maxNote: 200, maxBoardPerWeek: 3 };
 
   // ------------------------------------------------------------ catalog
   const ART = {

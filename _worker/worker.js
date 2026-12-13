@@ -18,7 +18,7 @@ const RULES = {
   linkBonus: 4,            // 1 coin welcome bonus, once per YouTube channel, ever
   boardCost: 36,           // 9 coins for a Community Board post
   requestCost: 60,         // 15 coins for a custom video request
-  pinCost: 20,             // 5 coins to get a comment pinned on a SparkCart video
+  pinCost: 8,              // 2 coins to get a comment pinned on a SparkCart video
   founderBonus: 40,        // 10 free coins for the first 100 accounts (given when they link their channel)
   founderMaxId: 100,
   chatCost: 12,            // 3 coins per chat message (the first one is free)
