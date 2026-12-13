@@ -298,15 +298,20 @@
     }
   }
   async function loadBoard(week) {
-    const [b, l] = await Promise.all([api('/board' + (week ? '?week=' + encodeURIComponent(week) : '')), api('/leaderboard')]);
-    renderBoard(b);
+    renderBoard(await api('/board' + (week ? '?week=' + encodeURIComponent(week) : '')));
+  }
+
+  async function loadLeaders() {
+    const l = await api('/leaderboard');
+    const stat = (n, t) => el('div', { class: 'stat' }, el('b', {}, String(n)), el('span', {}, t));
+    $('lead-stats').replaceChildren(stat(l.members, 'members'), stat(l.linked, 'linked to YouTube'), stat(fmt(l.coinsHeld), 'coins held'), stat(fmt(l.coinsEarned), 'coins earned'));
     const lead = $('leader'); lead.replaceChildren();
-    if (!l.top.length) lead.append(el('li', { class: 'muted' }, 'Nobody yet. Comment on a video to get on here!'));
-    for (const u of l.top) lead.append(el('li', {}, el('span', {}, u.rank + '. ' + u.name), el('span', {}, plural(u.earned, 'coin'))));
+    if (!l.top.length) lead.append(el('li', { class: 'muted' }, 'Nobody yet. Be the first to sign in!'));
+    for (const u of l.top) lead.append(el('li', {}, el('span', {}, u.rank + '. #' + u.num), el('span', {}, plural(u.balance, 'coin'))));
   }
 
   // ------------------------------------------------------------ views / routing
-  const VIEWS = ['shop', 'item', 'earn', 'board', 'chat', 'account', 'admin'];
+  const VIEWS = ['shop', 'item', 'earn', 'board', 'leaders', 'chat', 'account', 'admin'];
   let chatTimer = null;
   function route() {
     const h = (location.hash || '#shop').slice(1);
@@ -318,6 +323,7 @@
     if (view === 'shop') renderShop();
     if (view === 'item') renderItem(arg);
     if (view === 'board') loadPublic();
+    if (view === 'leaders') loadLeaders().catch(() => {});
     if (view === 'admin') { if (me && me.isAdmin) loadAdmin(); else location.hash = '#shop'; }
     clearInterval(chatTimer); chatTimer = null;
     if (view === 'chat') { loadChat(true); chatTimer = setInterval(() => { if (!document.hidden) loadChat(false); }, 8000); }

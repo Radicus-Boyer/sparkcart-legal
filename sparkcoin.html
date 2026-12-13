@@ -11,7 +11,7 @@
 <link rel="preload" href="fonts/unbounded-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css?v=20261112b">
-<link rel="stylesheet" href="sparkcoin.css?v=3">
+<link rel="stylesheet" href="sparkcoin.css?v=4">
 </head>
 <body class="sc">
 <a class="skip" href="#main">Skip to content</a>
@@ -26,6 +26,7 @@
     <a href="#shop" data-tab="shop">Shop</a>
     <a href="#earn" data-tab="earn">Earn</a>
     <a href="#board" data-tab="board">Board</a>
+    <a href="#leaders" data-tab="leaders">Leaders</a>
     <a href="#chat" data-tab="chat">Chat</a>
     <a href="#account" data-tab="account">Account</a>
     <a href="#admin" data-tab="admin" id="tab-admin" hidden>Admin</a>
@@ -75,8 +76,14 @@
   <p class="msg" id="pic-cap" role="status">Tap a picture to read its note.</p>
   <div class="sc-grid">
     <div><h2 class="h2-like">Notes on this board</h2><ul class="board" id="board"><li class="muted">Loading…</li></ul></div>
-    <div><h2 class="h2-like">Top commenters</h2><ol class="leader" id="leader"><li class="muted">Loading…</li></ol></div>
   </div>
+</div></section>
+
+<section class="view" id="v-leaders"><div class="wrap">
+  <h1>Leaderboard</h1>
+  <p class="muted lead-sm">Every SparkCoin member, shown only by member number. The lower the number, the earlier they joined.</p>
+  <div class="stat-row" id="lead-stats"></div>
+  <ol class="leader" id="leader"><li class="muted">Loading…</li></ol>
 </div></section>
 
 <section class="view" id="v-chat"><div class="wrap">
@@ -147,6 +154,6 @@
   <p>SparkCart, Ontario, Canada. <a href="mailto:contact@sparkcart.fyi">contact@sparkcart.fyi</a></p>
   <p>&copy; 2026 SparkCart. SparkCart is not affiliated with or endorsed by TikTok, YouTube or Roblox.</p>
 </div></footer>
-<script src="sparkcoin.js?v=3" defer></script>
+<script src="sparkcoin.js?v=4" defer></script>
 </body>
 </html>

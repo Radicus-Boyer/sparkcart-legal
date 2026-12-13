@@ -376,9 +376,15 @@ async function me(env, user) {
 }
 
 async function leaderboard(env) {
+  // Anonymous: only member numbers and coin totals, never names.
   const r = await env.DB.prepare(
-    'SELECT id, display_name, earned FROM users WHERE yt_channel IS NOT NULL AND banned = 0 AND earned > 0 ORDER BY earned DESC, id ASC LIMIT 25').all();
-  return { top: r.results.map((u, i) => ({ rank: i + 1, name: nameOf(u), earned: coins(u.earned) })) };
+    'SELECT id, balance, earned, yt_channel IS NOT NULL AS linked FROM users WHERE banned = 0 ORDER BY balance DESC, earned DESC, id ASC LIMIT 200').all();
+  const t = await env.DB.prepare(
+    'SELECT COUNT(*) AS members, SUM(yt_channel IS NOT NULL) AS linked, SUM(balance) AS held, SUM(earned) AS earned FROM users WHERE banned = 0').first();
+  return {
+    members: t.members, linked: t.linked || 0, coinsHeld: coins(t.held || 0), coinsEarned: coins(t.earned || 0),
+    top: r.results.map((u, i) => ({ rank: i + 1, num: numOf(u.id), balance: coins(u.balance), earned: coins(u.earned), linked: !!u.linked })),
+  };
 }
 
 // The board resets every Monday 12:00 AM Toronto time. A week is named by its Monday date (YYYY-MM-DD).
