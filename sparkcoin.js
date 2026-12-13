@@ -41,7 +41,7 @@
   }
 
   let me = null;
-  let rules = { boardCost: 9, requestCost: 20, chatCost: 3, linkBonus: 1, commentReward: 0.25, dailyCommentCap: 3, minWords: 3 };
+  let rules = { boardCost: 9, requestCost: 20, chatCost: 3, linkBonus: 1, commentReward: 1, dailyCommentCap: 3, minWords: 3, minNote: 10, maxNote: 200, maxBoardPerWeek: 3 };
 
   // ------------------------------------------------------------ catalog
   const ART = {
@@ -52,13 +52,13 @@
   };
   const ITEMS = [
     {
-      id: 'board', chip: 'Community', title: 'Community Board spot', cost: () => rules.boardCost,
-      short: 'Put your own message on the SparkCart Community Board for everyone to see.',
-      what: 'A message from you, shown on the Board tab of sparkcart.fyi next to your YouTube channel name. Use it for a shout-out, a Geometry Dash record, a fun fact or a hello to the community.',
-      how: ['Write your message in the box (up to 140 characters).', 'Press Redeem. The coins come off your balance right away.', 'We check it, usually within a day.', 'Once it’s approved, it appears on the Board tab.'],
-      after: ['Your YouTube channel name is shown with it.', 'The newest posts show at the top.', 'You can see its status any time in the Account tab.', 'If we say no, you get every coin back.'],
-      rules: 'No links, @handles, personal info, swearing or mean messages.',
-      form: { kind: 'board', path: '/board', label: 'Your message', min: 3, max: 140, ph: 'GD forever! Jumper was my first Harder level.' },
+      id: 'board', chip: 'Community', title: 'Community Board picture', cost: () => rules.boardCost,
+      short: 'Put your own picture on this week’s Community Board, where everyone’s pictures pile up and overlap.',
+      what: 'A picture from you, placed on the weekly SparkCart Community Board. Everyone’s pictures share one big canvas and can overlap each other, like a giant shared sticker wall. Every Monday the board starts blank again and the finished week is saved in the archive for everyone to look back on.',
+      how: ['Choose a picture. We shrink it for you.', 'Drag it where you want it on the canvas and use the slider to make it bigger or smaller. You can drop it on top of other pictures.', 'Write a short note: where you want it, how it should be placed, and what it is.', 'Press Redeem. The coins come off your balance right away.', 'We check every picture, usually within a day. Once it’s approved it appears on the Board tab.'],
+      after: ['It shows on the board for the rest of this week, then it’s kept in that week’s archive.', 'Newer pictures sit on top of older ones.', 'You can have up to 3 pictures per week. Check the status in the Account tab.', 'If we say no, you get every coin back.'],
+      rules: 'Only pictures you made or have the right to share, and safe for kids. No faces of real people, personal info, text with links or handles, scary, gross or mean pictures. We look at every picture before anyone else sees it.',
+      form: { pic: true, kind: 'board', path: '/board' },
     },
     {
       id: 'video', chip: 'Videos', title: 'Custom video request', cost: () => rules.requestCost, yellow: true,
@@ -138,6 +138,8 @@
       else if (!can) red.append(el('p', { class: 'msg err' }, 'You need ' + fmt(pay - me.balance) + ' more SparkCoin. Comment on videos to earn more!'));
       if (it.go) {
         red.append(el('a', { class: 'btn spark', href: it.go }, 'Open the chat'));
+      } else if (it.form.pic) {
+        red.append(picForm(it, cost, can));
       } else {
         const f = it.form;
         const ta = el('textarea', { id: 'redeem-text', maxlength: f.max, rows: 4, placeholder: f.ph, required: true });
@@ -163,6 +165,136 @@
     box.replaceChildren(el('a', { class: 'back', href: '#shop' }, '← Back to the shop'), hero, el('div', { class: 'item-body' }, info, red));
   }
 
+  // ------------------------------------------------------------ picture board
+  const picUrl = id => CFG.api + '/board/img/' + id;
+  function putPic(img, p) { img.style.left = p.x + '%'; img.style.top = p.y + '%'; img.style.width = p.w + '%'; }
+  const weekLabel = (wk, cur) => 'Week of ' + new Date(wk + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) + (wk === cur ? ' (this week)' : '');
+
+  // Shrinks a chosen picture in the browser (also removes hidden camera/location data) so the upload stays small.
+  async function shrink(file) {
+    if (!file || !/^image\//.test(file.type)) throw new Error('Please choose a picture file.');
+    if (file.size > 20e6) throw new Error('That file is too big. Pick one under 20 MB.');
+    let bmp;
+    try { bmp = await createImageBitmap(file); } catch { throw new Error('We couldn’t open that picture. Try a JPG or PNG.'); }
+    let max = 640;
+    for (let n = 0; n < 6; n++) {
+      const sc = Math.min(1, max / Math.max(bmp.width, bmp.height));
+      const w = Math.max(1, Math.round(bmp.width * sc)), h = Math.max(1, Math.round(bmp.height * sc));
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      c.getContext('2d').drawImage(bmp, 0, 0, w, h);
+      for (const q of [0.85, 0.7, 0.55]) {
+        let url = c.toDataURL('image/webp', q);
+        if (!url.startsWith('data:image/webp')) {            // Safari can't make WebP: use JPEG on a white background
+          const c2 = document.createElement('canvas'); c2.width = w; c2.height = h;
+          const x2 = c2.getContext('2d'); x2.fillStyle = '#fff'; x2.fillRect(0, 0, w, h); x2.drawImage(bmp, 0, 0, w, h);
+          url = c2.toDataURL('image/jpeg', q);
+        }
+        if (url.length * 0.75 < 170000) return { url, w, h };
+      }
+      max = Math.round(max * 0.75);
+    }
+    throw new Error('That picture is too big. Try a smaller one.');
+  }
+
+  function picForm(it, cost, can) {
+    const st = { x: 35, y: 30, w: 30, ar: 1, url: null };
+    const canvas = el('div', { class: 'canvas', role: 'img', 'aria-label': 'Preview of the board. Drag your picture to place it.' });
+    const mine = el('img', { class: 'pic mine', alt: 'Your picture', tabindex: 0, draggable: 'false' });
+    mine.hidden = true;
+    const place = () => {
+      const hPct = st.w / st.ar * (16 / 9);                      // picture height as % of the canvas height
+      st.x = Math.min(100 - st.w / 2, Math.max(-st.w / 2, st.x));
+      st.y = Math.min(100 - hPct / 2, Math.max(-hPct / 2, st.y));
+      putPic(mine, { x: st.x, y: st.y, w: st.w });
+    };
+    mine.addEventListener('pointerdown', e => {
+      const r = canvas.getBoundingClientRect(), sx = e.clientX, sy = e.clientY, ox = st.x, oy = st.y;
+      mine.setPointerCapture(e.pointerId); mine.classList.add('drag'); e.preventDefault();
+      const move = ev => { st.x = ox + (ev.clientX - sx) / r.width * 100; st.y = oy + (ev.clientY - sy) / r.height * 100; place(); };
+      const up = () => { mine.classList.remove('drag'); mine.removeEventListener('pointermove', move); mine.removeEventListener('pointerup', up); mine.removeEventListener('pointercancel', up); };
+      mine.addEventListener('pointermove', move); mine.addEventListener('pointerup', up); mine.addEventListener('pointercancel', up);
+    });
+    mine.addEventListener('keydown', e => {
+      const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+      if (d) { e.preventDefault(); st.x += d[0]; st.y += d[1]; place(); }
+    });
+    canvas.append(el('div', { class: 'empty' }, 'Choose a picture to place it here'));
+    // show this week's pictures underneath so people can aim at (and overlap) them
+    api('/board').then(b => {
+      for (const p of b.pics) { const g = el('img', { class: 'pic', src: picUrl(p.id), alt: '', draggable: 'false' }); g.style.pointerEvents = 'none'; putPic(g, p); canvas.insertBefore(g, mine.isConnected ? mine : null); }
+    }).catch(() => {});
+
+    const file = el('input', { type: 'file', id: 'pic-file', accept: 'image/jpeg,image/png,image/webp,image/gif', 'aria-describedby': 'pic-hint' });
+    const size = el('input', { type: 'range', id: 'pic-size', min: 8, max: 70, value: st.w, 'aria-label': 'Picture size' });
+    size.addEventListener('input', () => { st.w = Number(size.value); place(); });
+    const note = el('textarea', { id: 'pic-note', maxlength: rules.maxNote, rows: 4, required: true,
+      placeholder: 'Top left, next to the title, overlapping the Geometry Dash logo a little. It’s my cat Pixel!' });
+    const count = el('span', { class: 'muted small' }, '0 / ' + rules.maxNote);
+    note.addEventListener('input', () => { count.textContent = note.value.length + ' / ' + rules.maxNote; });
+    const msg = el('p', { class: 'msg', role: 'status' });
+    const btn = el('button', { class: 'btn spark', type: 'submit', disabled: true }, 'Redeem for ' + fmt(cost));
+    file.addEventListener('change', async () => {
+      msg.className = 'msg'; msg.textContent = 'Getting your picture ready…';
+      try {
+        const r = await shrink(file.files[0]);
+        st.url = r.url; st.ar = r.w / r.h; mine.src = r.url; mine.hidden = false; canvas.querySelector('.empty')?.remove();
+        if (!mine.isConnected) canvas.append(mine);
+        place(); msg.textContent = 'Drag your picture to where you want it.'; btn.disabled = !can;
+      } catch (e) { st.url = null; msg.className = 'msg err'; msg.textContent = e.message; btn.disabled = true; }
+    });
+    return el('form', { on: { submit: async ev => {
+      ev.preventDefault();
+      if (!st.url) { msg.className = 'msg err'; msg.textContent = 'Choose a picture first.'; return; }
+      if (note.value.trim().length < rules.minNote) { msg.className = 'msg err'; msg.textContent = 'Tell us where you want it and what it is (at least ' + rules.minNote + ' characters).'; return; }
+      if (!confirm('Spend ' + fmt(cost) + ' SparkCoin on this picture?')) return;
+      btn.disabled = true; msg.className = 'msg'; msg.textContent = 'Sending…';
+      try {
+        const r = await api('/board', { image: st.url, x: Math.round(st.x * 10) / 10, y: Math.round(st.y * 10) / 10, w: st.w, note: note.value });
+        setMe(r.me); renderItem(it.id);
+        $('item').querySelector('.redeem').append(el('p', { class: 'msg ok', role: 'status' }, r.message + ' See it in the Account tab.'));
+      } catch (e) { msg.className = 'msg err'; msg.textContent = e.message; btn.disabled = false; }
+    } } },
+      el('label', { for: 'pic-file' }, '1. Choose your picture'), file, el('p', { class: 'muted small', id: 'pic-hint' }, 'JPG, PNG or WebP. We shrink it to fit.'),
+      el('label', {}, '2. Drag it into place (dashed red border = yours)'), canvas,
+      el('div', { class: 'placer-tools' }, el('label', { for: 'pic-size' }, 'Size'), size),
+      el('label', { for: 'pic-note' }, '3. How do you want it placed, and where? What is it?'), note, count,
+      el('div', { class: 'row-btns' }, btn), msg);
+  }
+
+  let boardWeeks = [], boardCur = null;
+  function renderBoard(b) {
+    boardWeeks = b.weeks; boardCur = b.current;
+    const sel = $('wk-select'); sel.replaceChildren(...b.weeks.map(w => el('option', { value: w, selected: w === b.week }, weekLabel(w, b.current))));
+    const i = b.weeks.indexOf(b.week);
+    $('wk-prev').disabled = i >= b.weeks.length - 1; $('wk-next').disabled = i <= 0;
+    $('board-add').hidden = b.week !== b.current;
+    const canvas = $('canvas'); canvas.replaceChildren();
+    const notes = $('board'); notes.replaceChildren();
+    $('pic-cap').textContent = b.pics.length ? 'Tap a picture to read its note.' : '';
+    if (!b.pics.length) {
+      canvas.append(el('div', { class: 'empty' }, b.week === b.current ? 'A blank board! Be the first to put a picture here.' : 'Nothing was on the board this week.'));
+      notes.append(el('li', { class: 'muted' }, 'No pictures yet.'));
+    }
+    for (const p of b.pics) {
+      const img = el('img', { class: 'pic', src: picUrl(p.id), alt: p.name + ': ' + p.note, title: p.name, loading: 'lazy', draggable: 'false' });
+      putPic(img, p);
+      const li = el('li', {}, el('b', {}, p.name + ' · ' + when(p.at)), p.note);
+      const show = () => {
+        canvas.querySelectorAll('.hl').forEach(n => n.classList.remove('hl')); img.classList.add('hl');
+        $('pic-cap').textContent = p.name + ': ' + p.note;
+      };
+      img.addEventListener('click', show); li.addEventListener('click', show);
+      canvas.append(img); notes.append(li);
+    }
+  }
+  async function loadBoard(week) {
+    const [b, l] = await Promise.all([api('/board' + (week ? '?week=' + encodeURIComponent(week) : '')), api('/leaderboard')]);
+    renderBoard(b);
+    const lead = $('leader'); lead.replaceChildren();
+    if (!l.top.length) lead.append(el('li', { class: 'muted' }, 'Nobody yet. Comment on a video to get on here!'));
+    for (const u of l.top) lead.append(el('li', {}, el('span', {}, u.rank + '. ' + u.name), el('span', {}, plural(u.earned, 'coin'))));
+  }
+
   // ------------------------------------------------------------ views / routing
   const VIEWS = ['shop', 'item', 'earn', 'board', 'chat', 'account', 'admin'];
   let chatTimer = null;
@@ -183,18 +315,12 @@
   }
 
   // ------------------------------------------------------------ public lists
-  async function loadPublic() {
-    try {
-      const [b, l] = await Promise.all([api('/board'), api('/leaderboard')]);
-      const board = $('board'); board.replaceChildren();
-      if (!b.posts.length) board.append(el('li', { class: 'muted' }, 'No posts yet. Be the first!'));
-      for (const p of b.posts) board.append(el('li', {}, el('b', {}, p.name + ' · ' + when(p.at)), p.text));
-      const lead = $('leader'); lead.replaceChildren();
-      if (!l.top.length) lead.append(el('li', { class: 'muted' }, 'Nobody yet. Comment on a video to get on here!'));
-      for (const u of l.top) lead.append(el('li', {}, el('span', {}, u.rank + '. ' + u.name), el('span', {}, plural(u.earned, 'coin'))));
-    } catch (e) {
+  async function loadPublic(week) {
+    try { await loadBoard(week); }
+    catch (e) {
       $('board').replaceChildren(el('li', { class: 'muted' }, e.message));
       $('leader').replaceChildren(el('li', { class: 'muted' }, e.message));
+      $('canvas').replaceChildren(el('div', { class: 'empty' }, e.message));
     }
   }
 
@@ -359,7 +485,8 @@
         const act = a => el('button', { class: 'btn small' + (a === 'approve' || a === 'done' ? '' : ' ghost'), type: 'button', on: { click: () => decide(kind, it.id, a) } },
           { approve: 'Approve', reject: 'Reject + refund', remove: 'Take down', done: 'Mark made' }[a]);
         const btns = it.status === 'pending' ? ['approve', 'reject'] : kind === 'board' ? ['remove'] : ['done'];
-        ul.append(el('li', {}, el('div', { class: 'meta' }, it.name + ' (#' + it.userId + ') · ' + it.status + ' · ' + when(it.at)), it.text,
+        ul.append(el('li', {}, el('div', { class: 'meta' }, it.name + ' (#' + it.userId + ') · ' + it.status + ' · ' + when(it.at)),
+          kind === 'board' ? el('img', { class: 'qthumb', src: picUrl(it.id), alt: 'Submitted picture' }) : null, it.text,
           el('div', { class: 'row-btns' }, btns.map(act))));
       }
     }
@@ -420,6 +547,9 @@
   // ------------------------------------------------------------ start
   function start() {
     wireModal(); wireChat(); wireAdmin();
+    $('wk-select').addEventListener('change', e => loadPublic(e.target.value));
+    $('wk-prev').addEventListener('click', () => { const i = boardWeeks.indexOf($('wk-select').value); if (boardWeeks[i + 1]) loadPublic(boardWeeks[i + 1]); });
+    $('wk-next').addEventListener('click', () => { const i = boardWeeks.indexOf($('wk-select').value); if (i > 0) loadPublic(boardWeeks[i - 1]); });
     window.addEventListener('hashchange', route);
     api('/rules').then(applyRules).catch(() => {});
     route();
