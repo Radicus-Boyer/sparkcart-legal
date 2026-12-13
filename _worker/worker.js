@@ -13,8 +13,8 @@
 
 const Q = 4; // quarters per coin
 const RULES = {
-  commentReward: 1,        // 0.25 coin per good comment
-  dailyCommentCap: 3,      // max 3 rewarded comments per day (0.75 coin)
+  commentReward: 4,        // 1 coin per good comment
+  dailyCommentCap: 3,      // max 3 rewarded comments per day (3 coins)
   linkBonus: 4,            // 1 coin welcome bonus, once per YouTube channel, ever
   boardCost: 36,           // 9 coins for a Community Board post
   requestCost: 80,         // 20 coins for a custom video request
@@ -23,6 +23,10 @@ const RULES = {
   chatEverySec: 20,        // one message per 20 seconds per user
   chatHideAtReports: 3,    // auto-hide a message after 3 different users report it
   maxPendingBoard: 2,
+  maxBoardPerWeek: 3,      // pictures one person can have on a week's board (waiting + approved)
+  picMaxBytes: 180000,     // decoded image size limit (the page shrinks pictures to fit)
+  maxBodyPic: 300000,      // request size limit for the picture upload only
+  minNote: 10, maxNote: 200,
   maxPendingRequests: 1,
   minWords: 3,
   minChars: 10,
@@ -51,7 +55,9 @@ const SCHEMA = [
  "CREATE TABLE IF NOT EXISTS meta (\n  k  TEXT PRIMARY KEY,\n  v  TEXT\n)",
  "CREATE TABLE IF NOT EXISTS chat_messages (\n  id          INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id     INTEGER NOT NULL,\n  text        TEXT NOT NULL,\n  paid        INTEGER NOT NULL DEFAULT 0,\n  hidden      INTEGER NOT NULL DEFAULT 0,   \n  reports     INTEGER NOT NULL DEFAULT 0,\n  created_at  INTEGER NOT NULL\n)",
  "CREATE INDEX IF NOT EXISTS chat_visible ON chat_messages(hidden, id)",
- "CREATE TABLE IF NOT EXISTS chat_reports (\n  message_id  INTEGER NOT NULL,\n  user_id     INTEGER NOT NULL,\n  created_at  INTEGER NOT NULL,\n  PRIMARY KEY (message_id, user_id)\n)"
+ "CREATE TABLE IF NOT EXISTS chat_reports (\n  message_id  INTEGER NOT NULL,\n  user_id     INTEGER NOT NULL,\n  created_at  INTEGER NOT NULL,\n  PRIMARY KEY (message_id, user_id)\n)",
+"CREATE TABLE IF NOT EXISTS board_pics (\n  id          INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id     INTEGER NOT NULL,\n  text        TEXT NOT NULL,\n  img         TEXT NOT NULL,\n  mime        TEXT NOT NULL,\n  x           REAL NOT NULL,\n  y           REAL NOT NULL,\n  w           REAL NOT NULL,\n  week        TEXT,\n  cost        INTEGER NOT NULL,\n  status      TEXT NOT NULL DEFAULT 'pending',\n  created_at  INTEGER NOT NULL,\n  decided_at  INTEGER\n)",
+ "CREATE INDEX IF NOT EXISTS pics_week ON board_pics(status, week, decided_at)",
 ];
 let schemaReady = false;
 async function ensureSchema(env) {
@@ -119,7 +125,8 @@ async function route(req, env, ctx) {
   if (m === 'GET' && path === '/health') return json(req, env, { ok: true });
   // PRIVATE_MODE=1: only admin accounts (ADMIN_SUBS) can sign in or see anything. For testing before launch.
   const priv = env.PRIVATE_MODE === '1';
-  const pub = { '/leaderboard': () => leaderboard(env), '/board': () => board(env), '/rules': async () => publicRules() };
+  const pub = { '/leaderboard': () => leaderboard(env), '/board': () => board(env, url.searchParams.get('week')), '/rules': async () => publicRules() };
+  if (m === 'GET' && path.startsWith('/board/img/')) return boardImage(req, env, Number(path.slice(11)), priv);
   if (m === 'GET' && pub[path]) {
     if (priv) {
       const u = await sessionUser(req, env);
@@ -142,7 +149,7 @@ async function route(req, env, ctx) {
 
   if (m === 'GET' && path === '/me') return json(req, env, await me(env, user));
   if (m === 'POST' && path === '/link/code') { await limit(env, 'code:' + user.id, 5, 3600); return json(req, env, await newCode(env, user)); }
-  if (m === 'POST' && path === '/board') { await limit(env, 'spend:' + user.id, 30, 3600); return json(req, env, await spend(req, env, user, 'board')); }
+  if (m === 'POST' && path === '/board') { await limit(env, 'pic:' + user.id, 25, 3600); return json(req, env, await boardPost(req, env, user)); }
   if (m === 'POST' && path === '/request') { await limit(env, 'spend:' + user.id, 30, 3600); return json(req, env, await spend(req, env, user, 'request')); }
   if (m === 'POST' && path === '/me/delete') return deleteMe(req, env, user);
   if (m === 'GET' && path === '/chat') return json(req, env, await chatList(env, user, Number(url.searchParams.get('after') || 0)));
@@ -200,11 +207,11 @@ function preflight(req, env) {
     'Access-Control-Max-Age': '600',
   } });
 }
-async function body(req) {
+async function body(req, max = RULES.maxBody) {
   const len = Number(req.headers.get('Content-Length') || 0);
-  if (len > RULES.maxBody) fail(413, 'Too big');
+  if (len > max) fail(413, 'Too big');
   const t = await req.text();
-  if (t.length > RULES.maxBody) fail(413, 'Too big');
+  if (t.length > max) fail(413, 'Too big');
   try { const o = JSON.parse(t || '{}'); if (o && typeof o === 'object' && !Array.isArray(o)) return o; } catch {}
   fail(400, 'Bad request');
 }
@@ -337,6 +344,7 @@ function publicRules() {
   return {
     commentReward: coins(RULES.commentReward), dailyCommentCap: RULES.dailyCommentCap, linkBonus: coins(RULES.linkBonus),
     boardCost: coins(RULES.boardCost), requestCost: coins(RULES.requestCost), minWords: RULES.minWords,
+    maxBoardPerWeek: RULES.maxBoardPerWeek, minNote: RULES.minNote, maxNote: RULES.maxNote, week: weekKey(),
     chatCost: coins(RULES.chatCost), chatMax: RULES.chatMax, chatEverySec: RULES.chatEverySec,
   };
 }
@@ -345,7 +353,7 @@ async function me(env, user) {
   const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
   const todayCount = (await env.DB.prepare(
     "SELECT COUNT(*) AS n FROM ledger WHERE user_id = ? AND reason = 'comment' AND day = ?").bind(u.id, today()).first()).n;
-  const posts = (await env.DB.prepare('SELECT id, text, status, created_at FROM board_posts WHERE user_id = ? ORDER BY id DESC LIMIT 10').bind(u.id).all()).results;
+  const posts = (await env.DB.prepare('SELECT id, text, status, created_at FROM board_pics WHERE user_id = ? ORDER BY id DESC LIMIT 10').bind(u.id).all()).results;
   const requests = (await env.DB.prepare('SELECT id, text, status, created_at FROM video_requests WHERE user_id = ? ORDER BY id DESC LIMIT 10').bind(u.id).all()).results;
   const history = (await env.DB.prepare('SELECT delta, reason, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 15').bind(u.id).all()).results
     .map(h => ({ ...h, delta: coins(h.delta) }));
@@ -367,11 +375,45 @@ async function leaderboard(env) {
   return { top: r.results.map((u, i) => ({ rank: i + 1, name: nameOf(u), earned: coins(u.earned) })) };
 }
 
-async function board(env) {
+// The board resets every Monday 12:00 AM Toronto time. A week is named by its Monday date (YYYY-MM-DD).
+function weekKey(t = Date.now()) {
+  const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto', year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short' }).formatToParts(new Date(t));
+  const g = k => p.find(x => x.type === k).value;
+  const dow = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(g('weekday'));
+  return new Date(Date.UTC(+g('year'), +g('month') - 1, +g('day') - dow)).toISOString().slice(0, 10);
+}
+
+async function board(env, week) {
+  const now = weekKey();
+  const weeks = (await env.DB.prepare(
+    "SELECT DISTINCT week FROM board_pics WHERE status = 'approved' AND week IS NOT NULL ORDER BY week DESC LIMIT 60").all()).results.map(r => r.week);
+  if (!weeks.includes(now)) weeks.unshift(now);
+  const wk = typeof week === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(week) && weeks.includes(week) ? week : now;
   const r = await env.DB.prepare(
-    `SELECT b.id, b.text, b.decided_at, u.display_name, u.id AS uid FROM board_posts b JOIN users u ON u.id = b.user_id
-     WHERE b.status = 'approved' AND u.banned = 0 ORDER BY b.decided_at DESC LIMIT 50`).all();
-  return { posts: r.results.map(p => ({ id: p.id, text: p.text, at: p.decided_at, name: nameOf({ id: p.uid, display_name: p.display_name }) })) };
+    `SELECT b.id, b.text, b.x, b.y, b.w, b.decided_at, u.display_name, u.id AS uid FROM board_pics b JOIN users u ON u.id = b.user_id
+     WHERE b.status = 'approved' AND b.week = ? AND u.banned = 0 ORDER BY b.decided_at ASC, b.id ASC LIMIT 200`).bind(wk).all();
+  return { week: wk, current: now, weeks,
+    pics: r.results.map(p => ({ id: p.id, note: p.text, x: p.x, y: p.y, w: p.w, at: p.decided_at, name: nameOf({ id: p.uid, display_name: p.display_name }) })) };
+}
+
+async function boardImage(req, env, id, priv) {
+  if (!Number.isInteger(id) || id < 1) fail(404, 'Not found');
+  const row = await env.DB.prepare('SELECT user_id, img, mime, status FROM board_pics WHERE id = ?').bind(id).first();
+  if (!row) fail(404, 'Not found');
+  let user = null;
+  if (priv || row.status !== 'approved') {
+    user = await sessionUser(req, env);
+    if (!user || user.banned) fail(403, 'Not allowed');
+    if (!isAdmin(env, user) && (priv || user.id !== row.user_id)) fail(403, 'Not allowed');
+  }
+  const bin = atob(row.img); const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Response(bytes, { headers: {
+    ...baseHeaders(req, env, row.status === 'approved' && !priv ? 300 : 0),
+    'Content-Type': row.mime,
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+    'Cross-Origin-Resource-Policy': 'cross-site',
+  } });
 }
 
 // ---------------------------------------------------------------- linking
@@ -403,10 +445,10 @@ function cleanText(t, min, max) {
 
 async function spend(req, env, user, kind) {
   const b = await body(req);
-  const isBoard = kind === 'board';
-  const text = cleanText(b.text, isBoard ? 3 : 10, isBoard ? 140 : 300);
-  const cost = isBoard ? RULES.boardCost : RULES.requestCost;
-  const table = isBoard ? 'board_posts' : 'video_requests';
+  const isBoard = false;
+  const text = cleanText(b.text, 10, 300);
+  const cost = RULES.requestCost;
+  const table = 'video_requests';
   if (!user.yt_channel && !isAdmin(env, user)) fail(400, 'Link your YouTube channel first');
   const pending = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ? AND status = 'pending'`).bind(user.id).first()).n;
   if (pending >= (isBoard ? RULES.maxPendingBoard : RULES.maxPendingRequests)) fail(400, 'You already have one waiting for approval');
@@ -425,12 +467,53 @@ async function spend(req, env, user, kind) {
   return { ok: true, message: isBoard ? 'Sent! It shows on the board once approved.' : 'Request sent! We will review it soon.', me: await me(env, user) };
 }
 
+// Looks at the first bytes to confirm a real image (the page re-encodes pictures, but never trust the page).
+function sniffImage(b) {
+  if (b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return 'image/jpeg';
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) return 'image/png';
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
+  return null;
+}
+const clampNum = (v, lo, hi) => { v = Number(v); if (!Number.isFinite(v)) fail(400, 'Bad placement'); return Math.round(Math.min(hi, Math.max(lo, v)) * 10) / 10; };
+
+async function boardPost(req, env, user) {
+  const b = await body(req, RULES.maxBodyPic);
+  const note = cleanText(b.note, RULES.minNote, RULES.maxNote);
+  const x = clampNum(b.x, -20, 100), y = clampNum(b.y, -20, 100), w = clampNum(b.w, 8, 70);
+  const m = typeof b.image === 'string' && b.image.match(/^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+\/]+={0,2})$/);
+  if (!m) fail(400, 'Choose a picture first');
+  let bytes;
+  try { const bin = atob(m[1]); bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); } catch { fail(400, 'Bad picture'); }
+  if (bytes.length < 200) fail(400, 'Bad picture');
+  if (bytes.length > RULES.picMaxBytes) fail(413, 'Picture is too big');
+  const mime = sniffImage(bytes);
+  if (!mime) fail(400, 'Only JPG, PNG or WebP pictures');
+  if (!user.yt_channel && !isAdmin(env, user)) fail(400, 'Link your YouTube channel first');
+  const wk = weekKey();
+  const pending = (await env.DB.prepare("SELECT COUNT(*) AS n FROM board_pics WHERE user_id = ? AND status = 'pending'").bind(user.id).first()).n;
+  if (pending >= RULES.maxPendingBoard) fail(400, 'You already have pictures waiting for approval');
+  const startOfWeek = Date.parse(wk + 'T00:00:00Z') + 5 * 3600e3;
+  const thisWeek = (await env.DB.prepare("SELECT COUNT(*) AS n FROM board_pics WHERE user_id = ? AND status IN ('pending','approved') AND (week = ? OR (week IS NULL AND created_at >= ?))").bind(user.id, wk, startOfWeek).first()).n;
+  if (thisWeek >= RULES.maxBoardPerWeek) fail(400, `Up to ${RULES.maxBoardPerWeek} pictures per person each week`);
+  const now = Date.now(), cost = RULES.boardCost;
+  const ref = 'board:' + user.id + ':' + now + ':' + randomHex(4);
+  const res = await env.DB.batch([
+    env.DB.prepare('UPDATE users SET balance = balance - ?1 WHERE id = ?2 AND balance >= ?1 AND banned = 0').bind(cost, user.id),
+    env.DB.prepare("INSERT INTO board_pics (user_id, text, img, mime, x, y, w, cost, status, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9 WHERE changes() = 1")
+      .bind(user.id, note, m[1], mime, x, y, w, cost, now),
+    env.DB.prepare('INSERT INTO ledger (user_id, delta, reason, ref, day, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE changes() = 1')
+      .bind(user.id, -cost, 'board', ref, today(now), now),
+  ]);
+  if (res[0].meta.changes !== 1) fail(402, `You need ${coins(cost)} SparkCoin for that`);
+  return { ok: true, message: 'Sent! Your picture goes on this week’s board once we approve it.', me: await me(env, user) };
+}
+
 async function deleteMe(req, env, user) {
   const b = await body(req);
   if (b.confirm !== 'DELETE') fail(400, 'Type DELETE to confirm');
   await env.DB.batch([
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
-    env.DB.prepare('DELETE FROM board_posts WHERE user_id = ?').bind(user.id),
+    env.DB.prepare('DELETE FROM board_pics WHERE user_id = ?').bind(user.id),
     env.DB.prepare('DELETE FROM video_requests WHERE user_id = ?').bind(user.id),
     env.DB.prepare('DELETE FROM chat_messages WHERE user_id = ?').bind(user.id),
     env.DB.prepare('DELETE FROM chat_reports WHERE user_id = ?').bind(user.id),
@@ -526,20 +609,22 @@ async function adminQueue(env) {
   const stats = await env.DB.prepare(
     'SELECT COUNT(*) AS users, SUM(yt_channel IS NOT NULL) AS linked, SUM(balance) AS coins FROM users').first();
   const lastScan = await env.DB.prepare("SELECT v FROM meta WHERE k = 'last_scan_report'").first();
-  return { board: await q('board_posts'), requests: await q('video_requests'),
+  return { board: await q('board_pics'), requests: await q('video_requests'),
     stats: { users: stats.users, linked: stats.linked || 0, coinsOut: coins(stats.coins || 0) },
     lastScan: lastScan ? JSON.parse(lastScan.v) : null };
 }
 
 async function adminDecide(req, env, admin) {
   const b = await body(req);
-  const table = b.kind === 'board' ? 'board_posts' : b.kind === 'request' ? 'video_requests' : fail(400, 'Bad kind');
+  const table = b.kind === 'board' ? 'board_pics' : b.kind === 'request' ? 'video_requests' : fail(400, 'Bad kind');
   const id = Number(b.id);
   if (!Number.isInteger(id) || id < 1) fail(400, 'Bad id');
   const action = b.action;
   const now = Date.now();
   if (action === 'approve') {
-    const r = await env.DB.prepare(`UPDATE ${table} SET status = 'approved', decided_at = ? WHERE id = ? AND status = 'pending'`).bind(now, id).run();
+    const r = b.kind === 'board'
+      ? await env.DB.prepare("UPDATE board_pics SET status = 'approved', decided_at = ?, week = ? WHERE id = ? AND status = 'pending'").bind(now, weekKey(now), id).run()
+      : await env.DB.prepare(`UPDATE ${table} SET status = 'approved', decided_at = ? WHERE id = ? AND status = 'pending'`).bind(now, id).run();
     if (r.meta.changes !== 1) fail(409, 'Already decided');
   } else if (action === 'done' && b.kind === 'request') {
     const r = await env.DB.prepare(`UPDATE video_requests SET status = 'done', decided_at = ? WHERE id = ? AND status = 'approved'`).bind(now, id).run();

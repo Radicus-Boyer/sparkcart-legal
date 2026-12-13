@@ -98,3 +98,21 @@ CREATE TABLE IF NOT EXISTS chat_reports (
   created_at  INTEGER NOT NULL,
   PRIMARY KEY (message_id, user_id)
 );
+
+-- Weekly picture board (replaces board_posts). One row per picture; image stored as base64 text.
+CREATE TABLE IF NOT EXISTS board_pics (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id     INTEGER NOT NULL,
+  text        TEXT NOT NULL,       -- the note: how/where they want it placed
+  img         TEXT NOT NULL,
+  mime        TEXT NOT NULL,
+  x           REAL NOT NULL,
+  y           REAL NOT NULL,
+  w           REAL NOT NULL,
+  week        TEXT,                -- Monday date (Toronto) of the week it went live
+  cost        INTEGER NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'pending',
+  created_at  INTEGER NOT NULL,
+  decided_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS pics_week ON board_pics(status, week, decided_at);

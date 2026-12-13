@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://api.sparkcart.fyi https://accounts.google.com/gsi/; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://api.sparkcart.fyi https://accounts.google.com/gsi/; img-src 'self' data: blob: https://api.sparkcart.fyi; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="robots" content="noindex, nofollow">
 <title>SparkCoin | SparkCart</title>
@@ -54,7 +54,7 @@
       <h2>Ways to earn</h2>
       <ul class="earn-list">
         <li><b class="r-link">1</b><span>Welcome bonus when you link your YouTube channel (one time).</span></li>
-        <li><b class="r-comment">0.25</b><span>Each real comment on a SparkCart video (<span class="r-words">3</span>+ words), up to <span class="r-cap">3</span> a day. Copy-paste and spam don't count.</span></li>
+        <li><b class="r-comment">1</b><span>Each real comment on a SparkCart video (<span class="r-words">3</span>+ words), up to <span class="r-cap">3</span> a day. Copy-paste and spam don't count.</span></li>
         <li><b>+</b><span>Bonuses for channel members and contest winners, given by SparkCart.</span></li>
       </ul>
       <p class="muted small">Coins usually show up within 15 minutes of your comment.</p>
@@ -62,9 +62,21 @@
   </div>
 </div></section>
 
-<section class="view" id="v-board"><div class="wrap sc-grid">
-  <div><h1>Community Board</h1><ul class="board" id="board"><li class="muted">Loading…</li></ul></div>
-  <div><h2 class="h1-like">Top commenters</h2><ol class="leader" id="leader"><li class="muted">Loading…</li></ol></div>
+<section class="view" id="v-board"><div class="wrap">
+  <h1>Community Board</h1>
+  <p class="muted lead-sm">A fresh blank board every Monday. Everyone's pictures pile up and overlap on it. Each finished week is saved in the archive.</p>
+  <div class="week-bar">
+    <button class="btn small ghost" type="button" id="wk-prev">← Older week</button>
+    <select id="wk-select" aria-label="Choose a week"></select>
+    <button class="btn small ghost" type="button" id="wk-next">Newer week →</button>
+    <a class="btn small spark" href="#item/board" id="board-add">Add your picture</a>
+  </div>
+  <div class="canvas" id="canvas" role="img" aria-label="The Community Board picture canvas"></div>
+  <p class="msg" id="pic-cap" role="status">Tap a picture to read its note.</p>
+  <div class="sc-grid">
+    <div><h2 class="h2-like">Notes on this board</h2><ul class="board" id="board"><li class="muted">Loading…</li></ul></div>
+    <div><h2 class="h2-like">Top commenters</h2><ol class="leader" id="leader"><li class="muted">Loading…</li></ol></div>
+  </div>
 </div></section>
 
 <section class="view" id="v-chat"><div class="wrap">

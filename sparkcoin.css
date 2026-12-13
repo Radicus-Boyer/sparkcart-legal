@@ -134,3 +134,16 @@ summary{cursor:pointer;font-weight:600}
 .bg-chat{--bg:linear-gradient(140deg,#0f8f7c 0%,#12152b 85%)}
 .bg-soon{--bg:linear-gradient(140deg,#4a5170 0%,#12152b 85%)}
 .chat-list li.reported{opacity:.4}
+
+/* weekly picture board */
+.week-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 16px}
+.week-bar select{font:700 1rem var(--text);border:2px solid var(--ink);border-radius:12px;padding:8px 12px;background:#fff;min-width:210px}
+.canvas{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;border-radius:18px;border:4px solid #12152b;background:#fff linear-gradient(#e6ebf5 1px,transparent 1px) 0 0/100% 8.333%;background-image:linear-gradient(#e6ebf5 1px,transparent 1px),linear-gradient(90deg,#e6ebf5 1px,transparent 1px);background-size:6.25% 11.11%;box-shadow:0 6px 0 rgba(18,21,43,.18);touch-action:pan-y}
+.canvas .pic{position:absolute;display:block;height:auto;max-width:none;cursor:pointer;border-radius:4px;box-shadow:0 2px 6px rgba(18,21,43,.35);user-select:none;-webkit-user-drag:none}
+.canvas .pic.hl{outline:4px solid #ffd23f;z-index:9999}
+.canvas .pic.mine{cursor:grab;outline:3px dashed #ff4f6d;z-index:10000;touch-action:none}
+.canvas .pic.mine.drag{cursor:grabbing}
+.canvas .empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:20px;font:800 1.3rem var(--display);color:#9aa1c0}
+.placer-tools{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:12px 0}
+.placer-tools input[type=range]{flex:1;min-width:160px}
+.qthumb{display:block;max-width:220px;max-height:140px;border-radius:8px;margin:6px 0;border:2px solid #12152b;background:#eef0f4}
