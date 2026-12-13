@@ -150,3 +150,5 @@ summary{cursor:pointer;font-weight:600}
 
 .bg-pin{--bg:linear-gradient(140deg,#d6562f 0%,#12152b 85%)}
 .usernum{margin:.2rem 0 .6rem;font-size:1.05rem}.usernum b{color:#ffd23f;letter-spacing:.08em}
+
+.stat-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:14px 0}.stat{background:#12152b;color:#fff;border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:2px}.stat b{font-size:1.6rem;color:#ffd23f}.stat span{font-size:.85rem;opacity:.85}
