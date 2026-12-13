@@ -54,8 +54,24 @@ async function ensureSchema(env) {
 }
 
 
+// Non-secret settings. Dashboard variables with the same name override these.
+// YT_API_KEY is a SECRET and is never written here.
+const DEFAULTS = {
+  GOOGLE_CLIENT_ID: '495330872945-chr7lkf11galgiluvmsugq637nltirf6.apps.googleusercontent.com',
+  YT_CHANNEL_ID: 'UCOkSXnVJDc-URdE8vSELFOg',
+  ALLOWED_ORIGINS: 'https://sparkcart.fyi,https://www.sparkcart.fyi',
+  PRIVATE_MODE: '1',
+  ADMIN_SUBS: '',
+};
+const withDefaults = env => {
+  const e = Object.create(env);
+  for (const [k, v] of Object.entries(DEFAULTS)) if (env[k] === undefined || env[k] === '') e[k] = v;
+  return e;
+};
+
 export default {
   async fetch(req, env, ctx) {
+    env = withDefaults(env);
     try {
       return await route(req, env, ctx);
     } catch (e) {
@@ -65,6 +81,7 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
+    env = withDefaults(env);
     ctx.waitUntil(Promise.all([scan(env), cleanup(env)]));
   },
 };
