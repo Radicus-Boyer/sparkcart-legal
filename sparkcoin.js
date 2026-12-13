@@ -41,12 +41,13 @@
   }
 
   let me = null;
-  let rules = { boardCost: 9, requestCost: 20, chatCost: 3, linkBonus: 1, commentReward: 1, dailyCommentCap: 3, minWords: 3, minNote: 10, maxNote: 200, maxBoardPerWeek: 3 };
+  let rules = { boardCost: 9, requestCost: 15, pinCost: 5, founderBonus: 10, founderMaxId: 100, chatCost: 3, linkBonus: 1, commentReward: 1, dailyCommentCap: 3, minWords: 3, minNote: 10, maxNote: 200, maxBoardPerWeek: 3 };
 
   // ------------------------------------------------------------ catalog
   const ART = {
     board: `<svg viewBox="0 0 120 120"><rect x="14" y="22" width="92" height="66" rx="10" fill="#ffd23f" stroke="#12152b" stroke-width="5"/><rect x="26" y="34" width="44" height="8" rx="4" fill="#12152b"/><rect x="26" y="50" width="68" height="8" rx="4" fill="#12152b" opacity=".55"/><rect x="26" y="66" width="56" height="8" rx="4" fill="#12152b" opacity=".55"/><path d="M48 88v18M72 88v18" stroke="#12152b" stroke-width="6" stroke-linecap="round"/><circle cx="96" cy="26" r="13" fill="#25d5f0" stroke="#12152b" stroke-width="4"/></svg>`,
     video: `<svg viewBox="0 0 120 120"><rect x="12" y="24" width="96" height="64" rx="14" fill="#ff4f6d" stroke="#12152b" stroke-width="5"/><path d="M50 42l26 14-26 14z" fill="#fff" stroke="#12152b" stroke-width="4" stroke-linejoin="round"/><path d="M92 92l6 14 6-14 14-6-14-6-6-14-6 14-14 6z" fill="#ffd23f" stroke="#12152b" stroke-width="4" stroke-linejoin="round"/></svg>`,
+    pin: `<svg viewBox="0 0 120 120"><path d="M44 14h32l-6 30 16 18H34l16-18z" fill="#ffd23f" stroke="#12152b" stroke-width="5" stroke-linejoin="round"/><path d="M60 62v44" stroke="#12152b" stroke-width="6" stroke-linecap="round"/></svg>`,
     chat: `<svg viewBox="0 0 120 120"><path d="M18 26h64a10 10 0 0 1 10 10v34a10 10 0 0 1-10 10H46L28 96V80H18A10 10 0 0 1 8 70V36a10 10 0 0 1 10-10z" fill="#25d5f0" stroke="#12152b" stroke-width="5" stroke-linejoin="round"/><path d="M60 46h44a8 8 0 0 1 8 8v26a8 8 0 0 1-8 8h-6v12L86 88H60a8 8 0 0 1-8-8V54a8 8 0 0 1 8-8z" fill="#ffd23f" stroke="#12152b" stroke-width="5" stroke-linejoin="round"/><circle cx="70" cy="67" r="4" fill="#12152b"/><circle cx="82" cy="67" r="4" fill="#12152b"/><circle cx="94" cy="67" r="4" fill="#12152b"/></svg>`,
     soon: `<svg viewBox="0 0 120 120"><rect x="22" y="44" width="76" height="58" rx="10" fill="#9aa1c0" stroke="#12152b" stroke-width="5"/><rect x="16" y="30" width="88" height="20" rx="6" fill="#cfd4e6" stroke="#12152b" stroke-width="5"/><path d="M60 30v72" stroke="#12152b" stroke-width="5"/><path d="M60 30c-8-18-30-14-22 0M60 30c8-18 30-14 22 0" fill="none" stroke="#12152b" stroke-width="5" stroke-linecap="round"/></svg>`,
   };
@@ -68,6 +69,15 @@
       after: ['Watch the channel for your video. Its status is in the Account tab.', 'We may change the title or angle so the video works well.', 'Accepting a request doesn’t promise a date.', 'If we can’t make it, you get every coin back.'],
       rules: 'Gaming topics only: Geometry Dash, Roblox, other games and gaming memes. Nothing scary, gross, mean or about real private people.',
       form: { kind: 'request', path: '/request', label: 'Your video idea', min: 10, max: 300, ph: 'The story behind the Geometry Dash level Bloodbath' },
+    },
+    {
+      id: 'pin', chip: 'Comments', title: 'Pinned comment', cost: () => rules.pinCost,
+      short: 'Get your comment pinned at the top of a SparkCart video.',
+      what: 'We pin your comment to the top of one SparkCart video so everyone who opens the video sees it first.',
+      how: ['Write the comment you want pinned and name the video it should go on (up to 300 characters).', 'Press Redeem. The coins come off your balance right away.', 'We review each one, usually within a day or two.', 'If we accept it, we post and pin it from the SparkCart channel, and the status changes to “approved”, then “made”.'],
+      after: ['It stays pinned until we pin something newer on that video.', 'We may shorten it so it fits well.', 'If we can’t pin it, you get every coin back.'],
+      rules: 'Kind and safe for kids. No links, handles, personal info, ads or mean words.',
+      form: { kind: 'pin', path: '/pin', label: 'Your comment and the video', min: 10, max: 300, ph: 'On the Space Pirates video: Waterflame made the best GD World music!' },
     },
     {
       id: 'chat', chip: 'Chat', title: 'Chat message', cost: () => rules.chatCost,
@@ -328,7 +338,7 @@
     if (!r) return;
     rules = { ...rules, ...r };
     const set = (cls, txt) => document.querySelectorAll('.' + cls).forEach(n => { n.textContent = txt; });
-    set('r-link', fmt(r.linkBonus)); set('r-comment', fmt(r.commentReward));
+    set('r-link', fmt(r.linkBonus)); set('r-founder', fmt(r.founderBonus)); set('r-comment', fmt(r.commentReward));
     set('r-cap', r.dailyCommentCap); set('r-words', r.minWords); set('r-chat', fmt(r.chatCost));
   }
 
@@ -366,10 +376,11 @@
     const m = me;
     const box = $('account');
     box.replaceChildren(el('h1', { class: 'h2-like' }, 'Hi, ' + m.name),
+      el('p', { class: 'usernum' }, 'Member ', el('b', {}, '#' + m.num), m.userId <= rules.founderMaxId ? ' · Founding 100' : ''),
       el('p', { class: 'balance' }, fmt(m.balance), ' ', el('small', {}, 'SparkCoin')),
       el('p', { class: 'muted small' }, plural(m.earned, 'coin') + ' earned all time · today ' + m.todayCount + ' of ' + m.dailyCap + ' comments counted'));
     if (m.history && m.history.length) {
-      const labels = { comment: 'Comment', link: 'Welcome bonus', board: 'Board post', request: 'Video request', refund: 'Refund', grant: 'Bonus from SparkCart', chat: 'Chat message', chatfree: 'Free chat message' };
+      const labels = { comment: 'Comment', link: 'Welcome bonus', board: 'Board post', request: 'Video request', pin: 'Pinned comment', founder: 'Founder bonus (first 100)', refund: 'Refund', grant: 'Bonus from SparkCart', chat: 'Chat message', chatfree: 'Free chat message' };
       box.append(el('details', { open: true }, el('summary', {}, 'Coin history'),
         el('ul', { class: 'hist' }, m.history.map(h => el('li', {}, (h.delta > 0 ? '+' : '') + fmt(h.delta) + ' · ' + (labels[h.reason] || h.reason) + ' · ' + when(h.created_at))))));
     }
@@ -379,7 +390,7 @@
       el('button', { class: 'btn ghost small', type: 'button', on: { click: deleteAccount } }, 'Delete my account')));
 
     const status = { pending: 'waiting for review', approved: 'approved', rejected: 'not accepted (refunded)', done: 'made!' };
-    const mine = [...(m.posts || []).map(p => ['Board post', p]), ...(m.requests || []).map(p => ['Video request', p])];
+    const mine = [...(m.posts || []).map(p => ['Board post', p]), ...(m.requests || []).map(p => [/^\[PIN\]/.test(p.text || '') ? 'Pinned comment' : 'Video request', p])];
     $('mine').replaceChildren(el('h2', {}, 'Your rewards'), mine.length
       ? el('ul', { class: 'queue' }, mine.map(([k, p]) => el('li', {}, el('div', { class: 'meta' }, k + ' · ' + (status[p.status] || p.status) + ' · ' + when(p.created_at)), p.text)))
       : el('p', { class: 'muted' }, 'Nothing yet. Visit the shop to redeem a reward.'), el('p', {}, el('a', { class: 'btn', href: '#shop' }, 'Go to the shop')));
@@ -397,7 +408,7 @@
         el('div', { class: 'code' }, el('output', {}, m.code), copy),
         el('p', { class: 'muted small' }, 'Your channel links within about 15 minutes. The code works for 48 hours and only once. Post it yourself before sharing it anywhere: the first person to post it gets the link.'));
     } else {
-      box.append(el('p', {}, 'Get a code, then post it as a comment on any SparkCart video. You get ' + plural(rules.linkBonus, 'SparkCoin') + ' as a welcome bonus.'),
+      box.append(el('p', {}, 'Get a code, then post it as a comment on any SparkCart video. You get ' + plural(rules.linkBonus, 'SparkCoin') + ' as a welcome bonus' + (me && me.userId <= rules.founderMaxId ? ', plus ' + plural(rules.founderBonus, 'SparkCoin') + ' because you are one of the first ' + rules.founderMaxId + ' members.' : '.')),
         el('button', { class: 'btn spark', type: 'button', on: { click: getCode } }, 'Get my code'));
     }
     if (m.isAdmin) box.append(el('p', { class: 'muted small' }, 'You’re the admin: comments from the SparkCart channel itself don’t earn or link, so you can redeem without linking for testing.'));
@@ -485,7 +496,7 @@
         const act = a => el('button', { class: 'btn small' + (a === 'approve' || a === 'done' ? '' : ' ghost'), type: 'button', on: { click: () => decide(kind, it.id, a) } },
           { approve: 'Approve', reject: 'Reject + refund', remove: 'Take down', done: 'Mark made' }[a]);
         const btns = it.status === 'pending' ? ['approve', 'reject'] : kind === 'board' ? ['remove'] : ['done'];
-        ul.append(el('li', {}, el('div', { class: 'meta' }, it.name + ' (#' + it.userId + ') · ' + it.status + ' · ' + when(it.at)),
+        ul.append(el('li', {}, el('div', { class: 'meta' }, it.name + ' (#' + String(it.userId).padStart(4, '0') + ') · ' + it.status + ' · ' + when(it.at)),
           kind === 'board' ? el('img', { class: 'qthumb', src: picUrl(it.id), alt: 'Submitted picture' }) : null, it.text,
           el('div', { class: 'row-btns' }, btns.map(act))));
       }

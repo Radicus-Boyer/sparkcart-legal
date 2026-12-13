@@ -17,7 +17,10 @@ const RULES = {
   dailyCommentCap: 3,      // max 3 rewarded comments per day (3 coins)
   linkBonus: 4,            // 1 coin welcome bonus, once per YouTube channel, ever
   boardCost: 36,           // 9 coins for a Community Board post
-  requestCost: 80,         // 20 coins for a custom video request
+  requestCost: 60,         // 15 coins for a custom video request
+  pinCost: 20,             // 5 coins to get a comment pinned on a SparkCart video
+  founderBonus: 40,        // 10 free coins for the first 100 accounts (given when they link their channel)
+  founderMaxId: 100,
   chatCost: 12,            // 3 coins per chat message (the first one is free)
   chatMax: 200,            // characters per chat message
   chatEverySec: 20,        // one message per 20 seconds per user
@@ -150,6 +153,7 @@ async function route(req, env, ctx) {
   if (m === 'GET' && path === '/me') return json(req, env, await me(env, user));
   if (m === 'POST' && path === '/link/code') { await limit(env, 'code:' + user.id, 5, 3600); return json(req, env, await newCode(env, user)); }
   if (m === 'POST' && path === '/board') { await limit(env, 'pic:' + user.id, 25, 3600); return json(req, env, await boardPost(req, env, user)); }
+  if (m === 'POST' && path === '/pin') { await limit(env, 'spend:' + user.id, 30, 3600); return json(req, env, await spend(req, env, user, 'pin')); }
   if (m === 'POST' && path === '/request') { await limit(env, 'spend:' + user.id, 30, 3600); return json(req, env, await spend(req, env, user, 'request')); }
   if (m === 'POST' && path === '/me/delete') return deleteMe(req, env, user);
   if (m === 'GET' && path === '/chat') return json(req, env, await chatList(env, user, Number(url.searchParams.get('after') || 0)));
@@ -338,12 +342,14 @@ function isAdmin(env, user) {
 
 const today = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
 const coins = q => q / Q;
-const nameOf = u => u.display_name || ('Player ' + String(u.id).padStart(4, '0'));
+const numOf = id => String(id).padStart(4, '0');
+const nameOf = u => (u.display_name || 'Player') + ' #' + numOf(u.id);
 
 function publicRules() {
   return {
     commentReward: coins(RULES.commentReward), dailyCommentCap: RULES.dailyCommentCap, linkBonus: coins(RULES.linkBonus),
-    boardCost: coins(RULES.boardCost), requestCost: coins(RULES.requestCost), minWords: RULES.minWords,
+    boardCost: coins(RULES.boardCost), requestCost: coins(RULES.requestCost), pinCost: coins(RULES.pinCost),
+    founderBonus: coins(RULES.founderBonus), founderMaxId: RULES.founderMaxId, minWords: RULES.minWords,
     maxBoardPerWeek: RULES.maxBoardPerWeek, minNote: RULES.minNote, maxNote: RULES.maxNote, week: weekKey(),
     chatCost: coins(RULES.chatCost), chatMax: RULES.chatMax, chatEverySec: RULES.chatEverySec,
   };
@@ -360,7 +366,7 @@ async function me(env, user) {
   const codeLive = u.link_code && u.code_expires > Date.now();
   const chatFreeUsed = !!(await env.DB.prepare("SELECT 1 FROM ledger WHERE reason = 'chatfree' AND ref = ?").bind('chatfree:' + u.id).first());
   return {
-    userId: u.id, chatFreeUsed,
+    userId: u.id, num: numOf(u.id), chatFreeUsed,
     name: nameOf(u), linked: !!u.yt_channel, balance: coins(u.balance), earned: coins(u.earned),
     todayCount, dailyCap: RULES.dailyCommentCap,
     code: !u.yt_channel && codeLive ? u.link_code : null, codeExpires: codeLive ? u.code_expires : null,
@@ -446,11 +452,12 @@ function cleanText(t, min, max) {
 async function spend(req, env, user, kind) {
   const b = await body(req);
   const isBoard = false;
-  const text = cleanText(b.text, 10, 300);
-  const cost = RULES.requestCost;
+  const isPin = kind === 'pin';
+  const text = (isPin ? '[PIN] ' : '') + cleanText(b.text, 10, 300);
+  const cost = isPin ? RULES.pinCost : RULES.requestCost;
   const table = 'video_requests';
   if (!user.yt_channel && !isAdmin(env, user)) fail(400, 'Link your YouTube channel first');
-  const pending = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ? AND status = 'pending'`).bind(user.id).first()).n;
+  const pending = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?1 AND status = 'pending' AND (text LIKE '[PIN] %') = ?2`).bind(user.id, isPin ? 1 : 0).first()).n;
   if (pending >= (isBoard ? RULES.maxPendingBoard : RULES.maxPendingRequests)) fail(400, 'You already have one waiting for approval');
   const now = Date.now();
   const ref = kind + ':' + user.id + ':' + now + ':' + randomHex(4);
@@ -464,7 +471,7 @@ async function spend(req, env, user, kind) {
       .bind(user.id, -cost, kind, ref, today(now), now),
   ]);
   if (res[0].meta.changes !== 1) fail(402, `You need ${coins(cost)} SparkCoin for that`);
-  return { ok: true, message: isBoard ? 'Sent! It shows on the board once approved.' : 'Request sent! We will review it soon.', me: await me(env, user) };
+  return { ok: true, message: isPin ? 'Sent! We will pin it once approved.' : 'Request sent! We will review it soon.', me: await me(env, user) };
 }
 
 // Looks at the first bytes to confirm a real image (the page re-encodes pictures, but never trust the page).
@@ -764,6 +771,9 @@ async function handleComment(env, c) {
       env.DB.prepare('INSERT OR IGNORE INTO ledger (user_id, delta, reason, ref, day, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE changes() = 1')
         .bind(owner.id, RULES.linkBonus, 'link', c.channel, day, now),
       env.DB.prepare('UPDATE users SET balance = balance + ?1, earned = earned + ?1 WHERE id = ?2 AND changes() = 1').bind(RULES.linkBonus, owner.id),
+      env.DB.prepare('INSERT OR IGNORE INTO ledger (user_id, delta, reason, ref, day, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE changes() = 1 AND ?1 <= ?7')
+        .bind(owner.id, RULES.founderBonus, 'founder', 'founder:' + owner.id, day, now, env.FOUNDER_MAX_ID !== undefined ? Number(env.FOUNDER_MAX_ID) : RULES.founderMaxId),
+      env.DB.prepare('UPDATE users SET balance = balance + ?1, earned = earned + ?1 WHERE id = ?2 AND changes() = 1').bind(RULES.founderBonus, owner.id),
     ]);
     return res[0].meta.changes === 1 ? 'linked' : 'skipped';
   }
