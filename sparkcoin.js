@@ -5,7 +5,7 @@
     api: 'https://api.sparkcart.fyi',
     // Google Cloud → APIs & Services → Credentials → OAuth client (Web application).
     // Public value, safe to publish. Empty = the page shows "launching soon".
-    clientId: '',
+    clientId: '495330872945-chr7lkf11galgiluvmsugq637nltirf6.apps.googleusercontent.com',
   };
 
   const $ = id => document.getElementById(id);

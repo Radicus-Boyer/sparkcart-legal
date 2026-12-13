@@ -30,6 +30,30 @@ const COOKIE = '__Host-sc';
 const GOOGLE_ISS = ['accounts.google.com', 'https://accounts.google.com'];
 const enc = new TextEncoder();
 
+// Creates the tables on first run, so the database needs no manual setup.
+const SCHEMA = [
+ "CREATE TABLE IF NOT EXISTS users (\n  id            INTEGER PRIMARY KEY AUTOINCREMENT,\n  google_sub    TEXT NOT NULL UNIQUE,          \n  display_name  TEXT,                          \n  yt_channel    TEXT UNIQUE,                   \n  link_code     TEXT UNIQUE,\n  code_expires  INTEGER,\n  linked_at     INTEGER,\n  balance       INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),\n  earned        INTEGER NOT NULL DEFAULT 0,\n  is_admin      INTEGER NOT NULL DEFAULT 0,\n  banned        INTEGER NOT NULL DEFAULT 0,\n  created_at    INTEGER NOT NULL\n)",
+ "CREATE TABLE IF NOT EXISTS sessions (\n  token_hash  TEXT PRIMARY KEY,                \n  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  expires_at  INTEGER NOT NULL\n)",
+ "CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)",
+ "CREATE TABLE IF NOT EXISTS ledger (\n  id          INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id     INTEGER NOT NULL,\n  delta       INTEGER NOT NULL,\n  reason      TEXT NOT NULL,                   \n  ref         TEXT NOT NULL,\n  day         TEXT NOT NULL,                   \n  created_at  INTEGER NOT NULL,\n  UNIQUE (reason, ref)\n)",
+ "CREATE INDEX IF NOT EXISTS ledger_user_day ON ledger(user_id, reason, day)",
+ "CREATE TABLE IF NOT EXISTS comments_seen (\n  id         TEXT PRIMARY KEY,\n  channel    TEXT,\n  video      TEXT,\n  published  INTEGER,\n  text_hash  TEXT,\n  credited   INTEGER NOT NULL DEFAULT 0\n)",
+ "CREATE INDEX IF NOT EXISTS comments_channel_hash ON comments_seen(channel, text_hash)",
+ "CREATE TABLE IF NOT EXISTS board_posts (\n  id          INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id     INTEGER NOT NULL,\n  text        TEXT NOT NULL,\n  cost        INTEGER NOT NULL,\n  status      TEXT NOT NULL DEFAULT 'pending', \n  created_at  INTEGER NOT NULL,\n  decided_at  INTEGER\n)",
+ "CREATE INDEX IF NOT EXISTS board_status ON board_posts(status, decided_at)",
+ "CREATE TABLE IF NOT EXISTS video_requests (\n  id          INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id     INTEGER NOT NULL,\n  text        TEXT NOT NULL,\n  cost        INTEGER NOT NULL,\n  status      TEXT NOT NULL DEFAULT 'pending', \n  created_at  INTEGER NOT NULL,\n  decided_at  INTEGER\n)",
+ "CREATE INDEX IF NOT EXISTS req_status ON video_requests(status)",
+ "CREATE TABLE IF NOT EXISTS rl (\n  k      TEXT PRIMARY KEY,\n  n      INTEGER NOT NULL,\n  reset  INTEGER NOT NULL\n)",
+ "CREATE TABLE IF NOT EXISTS meta (\n  k  TEXT PRIMARY KEY,\n  v  TEXT\n)"
+];
+let schemaReady = false;
+async function ensureSchema(env) {
+  if (schemaReady) return;
+  await env.DB.batch(SCHEMA.map(q => env.DB.prepare(q)));
+  schemaReady = true;
+}
+
+
 export default {
   async fetch(req, env, ctx) {
     try {
@@ -56,6 +80,7 @@ async function route(req, env, ctx) {
   const m = req.method;
 
   if (m === 'OPTIONS') return preflight(req, env);
+  await ensureSchema(env);
 
   if (m === 'POST') {
     // CSRF protection: only our own site may call write endpoints, and only with our custom header
@@ -68,9 +93,17 @@ async function route(req, env, ctx) {
   await limit(env, 'all:' + ip, 120, 60);
 
   if (m === 'GET' && path === '/health') return json(req, env, { ok: true });
-  if (m === 'GET' && path === '/leaderboard') return json(req, env, await leaderboard(env), 200, 30);
-  if (m === 'GET' && path === '/board') return json(req, env, await board(env), 200, 30);
-  if (m === 'GET' && path === '/rules') return json(req, env, publicRules(), 200, 300);
+  // PRIVATE_MODE=1: only admin accounts (ADMIN_SUBS) can sign in or see anything. For testing before launch.
+  const priv = env.PRIVATE_MODE === '1';
+  const pub = { '/leaderboard': () => leaderboard(env), '/board': () => board(env), '/rules': async () => publicRules() };
+  if (m === 'GET' && pub[path]) {
+    if (priv) {
+      const u = await sessionUser(req, env);
+      if (!u || !isAdmin(env, u)) fail(403, 'SparkCoin is private for now');
+      return json(req, env, await pub[path]());
+    }
+    return json(req, env, await pub[path](), 200, path === '/rules' ? 300 : 30);
+  }
 
   if (m === 'POST' && path === '/auth/google') {
     await limit(env, 'login:' + ip, 10, 60);
@@ -81,6 +114,7 @@ async function route(req, env, ctx) {
   if (m === 'POST' && path === '/auth/logout') return logout(req, env, user);
   if (!user) fail(401, 'Please sign in');
   if (user.banned) fail(403, 'This account is blocked');
+  if (env.PRIVATE_MODE === '1' && !isAdmin(env, user)) fail(403, 'SparkCoin is private for now');
 
   if (m === 'GET' && path === '/me') return json(req, env, await me(env, user));
   if (m === 'POST' && path === '/link/code') { await limit(env, 'code:' + user.id, 5, 3600); return json(req, env, await newCode(env, user)); }
@@ -233,6 +267,8 @@ async function limit(env, key, max, windowSec) {
 async function login(req, env) {
   const b = await body(req);
   const claims = await verifyGoogleToken(env, b.credential);
+  if (env.PRIVATE_MODE === '1' && !isAdmin(env, { google_sub: claims.sub, is_admin: 0 }))
+    fail(403, 'SparkCoin is private for now. Your account id: ' + claims.sub);
   const now = Date.now();
   await env.DB.prepare('INSERT OR IGNORE INTO users (google_sub, created_at) VALUES (?, ?)').bind(claims.sub, now).run();
   const user = await env.DB.prepare('SELECT * FROM users WHERE google_sub = ?').bind(claims.sub).first();
